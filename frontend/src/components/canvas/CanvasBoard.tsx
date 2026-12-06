@@ -1,0 +1,638 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Group, Image as KImage, Layer, Rect, Stage, Text, Transformer } from 'react-konva'
+import Konva from 'konva'
+import { Hand, ImagePlus, Maximize, Minus, MousePointer2, Plus, Redo2, Sparkles, Undo2, Upload } from 'lucide-react'
+import { api } from '@/api'
+import { useStore, type Draft } from '@/store'
+import type { CanvasItem } from '@/types'
+import { useImage } from './useImage'
+import GeneratingNode from './GeneratingNode'
+import GeneratePanel from './GeneratePanel'
+import SelectionTools, { type EditMode } from './SelectionTools'
+import ImageInfoCard from './ImageInfoCard'
+
+const RATIO_SIZES: Record<string, [number, number]> = {
+  '1:1': [1024, 1024],
+  '3:2': [1536, 1024],
+  '2:3': [1024, 1536],
+  '4:3': [1536, 1152],
+  '3:4': [1152, 1536],
+  '16:9': [1792, 1008],
+  '9:16': [1008, 1792],
+}
+
+type Tool = 'select' | 'pan' | 'generate'
+
+interface Props {
+  projectId: string
+  onUploadFiles: (files: File[]) => void
+}
+
+function ImageNode({
+  item,
+  selected,
+  draggable,
+  nodeRef,
+  onClick,
+  onDragStart,
+  onDragEnd,
+}: {
+  item: CanvasItem
+  selected: boolean
+  draggable: boolean
+  nodeRef: (node: Konva.Image | null) => void
+  onClick: (e: Konva.KonvaEventObject<MouseEvent>) => void
+  onDragStart: () => void
+  onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => void
+}) {
+  const image = useImage(item.asset ? item.asset.url : null)
+  return (
+    <KImage
+      ref={nodeRef}
+      id={item.id}
+      image={image || undefined}
+      x={item.x}
+      y={item.y}
+      width={item.width}
+      height={item.height}
+      draggable={draggable}
+      onClick={onClick}
+      onTap={onClick as any}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      shadowColor="black"
+      shadowBlur={selected ? 0 : 16}
+      shadowOpacity={0.3}
+      shadowOffsetY={6}
+    />
+  )
+}
+
+export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
+  const items = useStore((s) => s.items)
+  const selectedIds = useStore((s) => s.selectedIds)
+  const setSelection = useStore((s) => s.setSelection)
+  const draft = useStore((s) => s.draft)
+  const setDraft = useStore((s) => s.setDraft)
+  const record = useStore((s) => s.record)
+  const undo = useStore((s) => s.undo)
+  const redo = useStore((s) => s.redo)
+  const toast = useStore((s) => s.toast)
+
+  const [tool, setTool] = useState<Tool>('select')
+  const [view, setView] = useState({ x: 40, y: 40, scale: 0.5 })
+  const [size, setSize] = useState({ w: 800, h: 600 })
+  const [mode, setMode] = useState<EditMode>(null)
+  const [busy, setBusy] = useState(false)
+  const [infoId, setInfoId] = useState<string | null>(null)
+  const [pickRef, setPickRef] = useState(false)
+  const [crop, setCrop] = useState<{ itemId: string; x: number; y: number; w: number; h: number } | null>(null)
+
+  const containerRef = useRef<HTMLDivElement>(null)
+  const nodeRefs = useRef(new Map<string, Konva.Image>())
+  const trRef = useRef<Konva.Transformer>(null)
+  const cropTrRef = useRef<Konva.Transformer>(null)
+  const cropRectRef = useRef<Konva.Rect>(null)
+  const dragSnapshot = useRef<Map<string, { x: number; y: number; width: number; height: number }>>(new Map())
+  const fittedRef = useRef(false)
+  const seenGenerating = useRef<Set<string>>(new Set())
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }))
+    ro.observe(el)
+    setSize({ w: el.clientWidth, h: el.clientHeight })
+    return () => ro.disconnect()
+  }, [])
+
+  const fitAll = useCallback(() => {
+    const boxes = items.map((i) => ({ x: i.x, y: i.y, w: i.width, h: i.height }))
+    if (draft) boxes.push({ x: draft.x, y: draft.y, w: draft.width, h: draft.height })
+    if (!boxes.length) {
+      setView({ x: 0, y: 0, scale: 0.5 })
+      return
+    }
+    const minX = Math.min(...boxes.map((b) => b.x))
+    const minY = Math.min(...boxes.map((b) => b.y))
+    const maxX = Math.max(...boxes.map((b) => b.x + b.w))
+    const maxY = Math.max(...boxes.map((b) => b.y + b.h))
+    const scale = Math.min((size.w - 120) / (maxX - minX), (size.h - 160) / (maxY - minY), 1.5)
+    setView({
+      scale,
+      x: (size.w - (maxX - minX) * scale) / 2 - minX * scale,
+      y: (size.h - (maxY - minY) * scale) / 2 - minY * scale,
+    })
+  }, [items, draft, size])
+
+  useEffect(() => {
+    if (!fittedRef.current && size.w > 0) {
+      fittedRef.current = true
+      fitAll()
+    }
+  }, [size, fitAll])
+
+  // 出新图时画布自动移到占位框
+  useEffect(() => {
+    for (const it of items) {
+      if (it.status === 'generating' && !seenGenerating.current.has(it.id)) {
+        seenGenerating.current.add(it.id)
+        setView((v) => ({
+          ...v,
+          x: size.w / 2 - (it.x + it.width / 2) * v.scale,
+          y: size.h / 2 - (it.y + it.height / 2) * v.scale,
+        }))
+      }
+    }
+  }, [items, size])
+
+  const selected = items.filter((i) => selectedIds.includes(i.id) && i.status === 'ready')
+  const single = selected.length === 1 ? selected[0] : null
+  const infoItem = items.find((i) => i.id === infoId) || null
+
+  useEffect(() => {
+    if (trRef.current) {
+      const nodes = selectedIds.map((id) => nodeRefs.current.get(id)).filter(Boolean) as Konva.Node[]
+      trRef.current.nodes(mode === 'crop' ? [] : nodes)
+    }
+  }, [selectedIds, items, mode])
+
+  useEffect(() => {
+    if (crop && cropTrRef.current && cropRectRef.current) {
+      cropTrRef.current.nodes([cropRectRef.current])
+    }
+  }, [crop])
+
+  useEffect(() => {
+    if (mode === 'crop' && single) {
+      setCrop({ itemId: single.id, x: 0, y: 0, w: single.width, h: single.height })
+    } else {
+      setCrop(null)
+    }
+  }, [mode, single?.id])
+
+  const w2s = (x: number, y: number) => ({ x: x * view.scale + view.x, y: y * view.scale + view.y })
+  const toolbarFontSize = Math.min(16, Math.max(13, Math.round(14 * Math.sqrt(view.scale))))
+  const infoFontSize = Math.min(15, Math.max(12, Math.round(13 * Math.sqrt(view.scale))))
+
+  const onWheel = (e: Konva.KonvaEventObject<WheelEvent>) => {
+    e.evt.preventDefault()
+    const stage = e.target.getStage()
+    const pointer = stage?.getPointerPosition()
+    if (!pointer) return
+    const factor = e.evt.deltaY > 0 ? 0.9 : 1.1
+    setView((v) => {
+      const scale = Math.min(4, Math.max(0.05, v.scale * factor))
+      const worldX = (pointer.x - v.x) / v.scale
+      const worldY = (pointer.y - v.y) / v.scale
+      return { scale, x: pointer.x - worldX * scale, y: pointer.y - worldY * scale }
+    })
+  }
+
+  const snapshotSelected = () => {
+    dragSnapshot.current = new Map(
+      items.filter((i) => selectedIds.includes(i.id)).map((i) => [i.id, { x: i.x, y: i.y, width: i.width, height: i.height }]),
+    )
+  }
+
+  const onImageDragEnd = (e: Konva.KonvaEventObject<DragEvent>, item: CanvasItem) => {
+    const node = e.target
+    const dx = node.x() - item.x
+    const dy = node.y() - item.y
+    const moving = selectedIds.includes(item.id) ? items.filter((i) => selectedIds.includes(i.id)) : [item]
+    const changes = moving.map((i) => {
+      const before = dragSnapshot.current.get(i.id) || { x: i.x, y: i.y, width: i.width, height: i.height }
+      const after = { ...i, x: before.x + dx, y: before.y + dy }
+      useStore.getState().upsertItem(after)
+      api.updateItem(i.id, { x: after.x, y: after.y }).catch((err) => toast(err.message))
+      return { id: i.id, before: { ...i, ...before }, after }
+    })
+    if (dx || dy) record('移动图片', changes)
+  }
+
+  const onTransformEnd = () => {
+    const changes: any[] = []
+    for (const id of selectedIds) {
+      const node = nodeRefs.current.get(id)
+      const item = items.find((i) => i.id === id)
+      if (!node || !item) continue
+      const before = dragSnapshot.current.get(id) || item
+      const after = {
+        ...item,
+        x: node.x(),
+        y: node.y(),
+        width: Math.max(16, node.width() * node.scaleX()),
+        height: Math.max(16, node.height() * node.scaleY()),
+      }
+      node.scaleX(1)
+      node.scaleY(1)
+      node.width(after.width)
+      node.height(after.height)
+      useStore.getState().upsertItem(after)
+      api.updateItem(id, { x: after.x, y: after.y, width: after.width, height: after.height }).catch((err) => toast(err.message))
+      changes.push({ id, before: { ...item, x: before.x, y: before.y, width: before.width, height: before.height }, after })
+    }
+    if (changes.length) record('缩放图片', changes)
+  }
+
+  const deleteSelected = () => {
+    const targets = items.filter((i) => selectedIds.includes(i.id))
+    if (!targets.length) return
+    record('删除图片', targets.map((i) => ({ id: i.id, before: i, after: null })))
+    targets.forEach((i) => {
+      useStore.getState().removeItem(i.id)
+      api.deleteItem(i.id).catch((err) => toast(err.message))
+    })
+    setSelection([])
+  }
+
+  const duplicateSelected = async () => {
+    const targets = items.filter((i) => selectedIds.includes(i.id) && i.status === 'ready')
+    for (const i of targets) {
+      try {
+        const copy = await api.duplicateItem(i.id)
+        record('复制图片', [{ id: copy.id, before: null, after: copy }])
+      } catch (err: any) {
+        toast(err.message)
+      }
+    }
+  }
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const target = e.target as HTMLElement
+    if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault()
+      deleteSelected()
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+      e.preventDefault()
+      duplicateSelected()
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      e.preventDefault()
+      undo()
+    } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
+      e.preventDefault()
+      redo()
+    } else if (e.key === 'Escape') {
+      setSelection([])
+      setMode(null)
+      setDraft(null)
+      setTool('select')
+      setPickRef(false)
+    }
+  }
+
+  const placeDraft = (wx: number, wy: number, ratio = '1:1') => {
+    const [w, h] = RATIO_SIZES[ratio] || RATIO_SIZES['1:1']
+    setDraft({ x: wx - w / 2, y: wy - h / 2, width: w, height: h, prompt: '', ratio, quality: 'auto', n: 1, reference_asset_ids: [] })
+  }
+
+  const onStageClick = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    if (e.target !== e.target.getStage()) return
+    if (tool === 'generate') {
+      const stage = e.target.getStage()!
+      const p = stage.getPointerPosition()!
+      placeDraft((p.x - view.x) / view.scale, (p.y - view.y) / view.scale)
+      setTool('select')
+    } else {
+      setSelection([])
+      setMode(null)
+      setInfoId(null)
+    }
+  }
+
+  const onImageClick = (e: Konva.KonvaEventObject<MouseEvent>, item: CanvasItem) => {
+    e.cancelBubble = true
+    if (pickRef && item.asset_id && draft) {
+      if (!draft.reference_asset_ids.includes(item.asset_id)) {
+        setDraft({ ...draft, reference_asset_ids: [...draft.reference_asset_ids, item.asset_id] })
+      }
+      setPickRef(false)
+      return
+    }
+    if (item.status !== 'ready') return
+    if (e.evt.shiftKey) {
+      setSelection(selectedIds.includes(item.id) ? selectedIds.filter((id) => id !== item.id) : [...selectedIds, item.id])
+    } else {
+      setSelection([item.id])
+    }
+    setMode(null)
+    setInfoId(null)
+  }
+
+  const onSameStyle = (item: CanvasItem) => {
+    if (!item.asset) return
+    const params = item.asset.params || {}
+    const ratio = params.ratio && RATIO_SIZES[params.ratio] ? params.ratio : 'auto'
+    const [w, h] = RATIO_SIZES[ratio] || [item.width, item.height]
+    setDraft({
+      x: item.x + item.width + 40,
+      y: item.y,
+      width: w,
+      height: h,
+      prompt: item.asset.prompt || '',
+      ratio,
+      quality: params.quality || 'auto',
+      n: Math.min(4, params.n || 1),
+      reference_asset_ids: [],
+    })
+    setSelection([])
+  }
+
+  const applyCrop = () => {
+    if (!crop || !single?.asset) return
+    const sx = single.asset.width / single.width
+    const sy = single.asset.height / single.height
+    api
+      .transformItem(single.id, {
+        op: 'crop',
+        x: Math.round(crop.x * sx),
+        y: Math.round(crop.y * sy),
+        w: Math.round(crop.w * sx),
+        h: Math.round(crop.h * sy),
+      })
+      .then(() => setMode(null))
+      .catch((err) => toast(err.message))
+  }
+
+  const draftScreen = draft ? w2s(draft.x, draft.y) : null
+  const singleScreen = single ? w2s(single.x, single.y) : null
+  const failedItems = items.filter((i) => i.status === 'failed')
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative h-full w-full overflow-hidden bg-background outline-none"
+      tabIndex={0}
+      onKeyDown={onKeyDown}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault()
+        onUploadFiles(Array.from(e.dataTransfer.files))
+      }}
+    >
+      <Stage
+        width={size.w}
+        height={size.h}
+        x={view.x}
+        y={view.y}
+        scaleX={view.scale}
+        scaleY={view.scale}
+        draggable={tool === 'pan'}
+        onDragEnd={(e) => {
+          if (e.target === e.target.getStage()) setView((v) => ({ ...v, x: e.target.x(), y: e.target.y() }))
+        }}
+        onWheel={onWheel}
+        onClick={onStageClick}
+        style={{ cursor: tool === 'pan' ? 'grab' : tool === 'generate' ? 'crosshair' : 'default' }}
+      >
+        <Layer>
+          {items.map((item) =>
+            item.status === 'ready' && item.asset ? (
+              <ImageNode
+                key={item.id}
+                item={item}
+                selected={selectedIds.includes(item.id)}
+                draggable={tool === 'select'}
+                nodeRef={(node) => {
+                  if (node) nodeRefs.current.set(item.id, node)
+                  else nodeRefs.current.delete(item.id)
+                }}
+                onClick={(e) => onImageClick(e, item)}
+                onDragStart={snapshotSelected}
+                onDragEnd={(e) => onImageDragEnd(e, item)}
+              />
+            ) : item.status === 'generating' ? (
+              <GeneratingNode key={item.id} item={item} zoom={view.scale} />
+            ) : (
+              <Group key={item.id} x={item.x} y={item.y}>
+                <Rect width={item.width} height={item.height} fill="#171C22" cornerRadius={6} stroke="#6A3944" strokeWidth={2} dash={[8, 6]} />
+                <Text x={12 / view.scale} y={12 / view.scale} text="生成失败" fontSize={16 / view.scale} fill="#FF8E8E" />
+              </Group>
+            ),
+          )}
+          {selected.map((item) => (
+            <Rect
+              key={`sel-${item.id}`}
+              x={item.x - 3}
+              y={item.y - 3}
+              width={item.width + 6}
+              height={item.height + 6}
+              stroke="#C3F584"
+              strokeWidth={2}
+              listening={false}
+            />
+          ))}
+          <Transformer ref={trRef} rotateEnabled={false} flipEnabled={false} onTransformStart={snapshotSelected} onTransformEnd={onTransformEnd} />
+          {draft && (
+            <Group x={draft.x} y={draft.y}>
+              <Rect width={draft.width} height={draft.height} fill="#171C22" cornerRadius={8} stroke="#C3F584" strokeWidth={2} dash={[8, 6]} />
+              <Text
+                width={draft.width}
+                height={draft.height}
+                align="center"
+                verticalAlign="middle"
+                text={`出图占位框\n${draft.ratio === 'auto' ? '自动比例' : draft.ratio}`}
+                fontSize={20 / view.scale}
+                fill="#7F8C99"
+                listening={false}
+              />
+            </Group>
+          )}
+          {crop && single && (
+            <Group x={single.x} y={single.y}>
+              <Rect ref={cropRectRef} x={crop.x} y={crop.y} width={crop.w} height={crop.h} stroke="#C3F584" strokeWidth={2} dash={[6, 4]} draggable
+                onDragEnd={(e) => setCrop({ ...crop, x: e.target.x(), y: e.target.y() })}
+                onTransformEnd={(e) => {
+                  const node = e.target
+                  setCrop({
+                    ...crop,
+                    x: node.x(),
+                    y: node.y(),
+                    w: Math.max(8, node.width() * node.scaleX()),
+                    h: Math.max(8, node.height() * node.scaleY()),
+                  })
+                  node.scaleX(1)
+                  node.scaleY(1)
+                }}
+              />
+              <Transformer ref={cropTrRef} rotateEnabled={false} flipEnabled={false} />
+            </Group>
+          )}
+        </Layer>
+      </Stage>
+
+      {items.length === 0 && !draft && (
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 text-muted-foreground">
+          <Sparkles className="size-8 text-primary" />
+          <p className="text-sm">在左边说一句需求，或点击下方「出图」自己填提示词</p>
+          <p className="text-sm text-dim">也可以直接拖入、粘贴图片</p>
+        </div>
+      )}
+
+      {single && singleScreen && !infoItem && (
+        <div className="absolute z-20" style={{ left: Math.max(8, singleScreen.x), top: Math.max(8, singleScreen.y - 44 - (mode ? 8 : 0)) }}>
+          <SelectionTools
+            item={single}
+            fontSize={toolbarFontSize}
+            mode={mode}
+            onMode={setMode}
+            onSame={() => onSameStyle(single)}
+            onToast={toast}
+            cropRect={crop ? { x: crop.x * (single.asset!.width / single.width), y: crop.y * (single.asset!.height / single.height), w: crop.w * (single.asset!.width / single.width), h: crop.h * (single.asset!.height / single.height) } : { x: 0, y: 0, w: 0, h: 0 }}
+            onCropRect={(r) => {
+              if (!crop || !single.asset) return
+              const sx = single.width / single.asset.width
+              const sy = single.height / single.asset.height
+              setCrop({ ...crop, x: r.x * sx, y: r.y * sy, w: r.w * sx, h: r.h * sy })
+            }}
+            onCropApply={applyCrop}
+            busy={busy}
+            setBusy={setBusy}
+          />
+        </div>
+      )}
+
+      {single && singleScreen && (
+        <button
+          className="absolute z-10 cursor-pointer rounded border border-border bg-popover px-2 py-1 text-muted-foreground shadow"
+          style={{ left: singleScreen.x, top: singleScreen.y + single.height * view.scale + 8, fontSize: infoFontSize }}
+          onClick={() => setInfoId(infoId === single.id ? null : single.id)}
+        >
+          {single.name || '图片'} · {single.asset ? `${single.asset.width}×${single.asset.height}` : ''} · 信息
+        </button>
+      )}
+
+      {infoItem && (
+        <div className="absolute z-30" style={{ left: Math.max(8, w2s(infoItem.x, infoItem.y).x), top: Math.max(8, w2s(infoItem.x, infoItem.y).y + infoItem.height * view.scale + 36) }}>
+          <ImageInfoCard item={infoItem} onClose={() => setInfoId(null)} />
+        </div>
+      )}
+
+      {draft && draftScreen && (
+        <>
+          <div
+            className="absolute z-20"
+            style={{ left: Math.min(draftScreen.x, size.w - 340), top: Math.min(draftScreen.y + draft.height * view.scale + 12, size.h - 320) }}
+          >
+            <GeneratePanel
+              projectId={projectId}
+              draft={draft}
+              onChange={(d) => {
+                if (d.ratio !== draft.ratio) {
+                  const [w, h] = RATIO_SIZES[d.ratio] || RATIO_SIZES['1:1']
+                  setDraft({ ...d, width: w, height: h })
+                } else {
+                  setDraft(d)
+                }
+              }}
+              onClose={() => setDraft(null)}
+              onPickFromCanvas={() => setPickRef(true)}
+              onToast={toast}
+            />
+          </div>
+          {pickRef && <div className="absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded bg-accent px-3 py-1.5 text-sm text-primary">点击画布上的一张图，加入参考图</div>}
+        </>
+      )}
+
+      {failedItems.map((item) => {
+        const p = w2s(item.x, item.y)
+        return (
+          <div key={`fail-${item.id}`} className="absolute z-20 w-64 rounded-lg border border-[#6A3944] bg-popover p-3 shadow-xl" style={{ left: Math.min(p.x, size.w - 270), top: Math.min(p.y + item.height * view.scale + 8, size.h - 140) }}>
+            <p className="mb-2 text-sm text-[#FFB1B1]">{item.error || '生成失败'}</p>
+            <div className="flex gap-1.5">
+              {!item.payload?.moderation && (
+                <button className="cursor-pointer rounded bg-card px-2 py-1 text-sm text-foreground" onClick={() => api.retryItem(item.id).catch((e) => toast(e.message))}>
+                  重试
+                </button>
+              )}
+              {item.payload?.prompt && (
+                <button
+                  className="cursor-pointer rounded bg-card px-2 py-1 text-sm text-primary"
+                  onClick={() => {
+                    setDraft({
+                      x: item.x,
+                      y: item.y,
+                      width: item.width,
+                      height: item.height,
+                      prompt: item.payload.prompt || '',
+                      ratio: item.payload.ratio || 'auto',
+                      quality: item.payload.quality || 'auto',
+                      n: 1,
+                      reference_asset_ids: item.payload.reference_asset_ids || [],
+                    })
+                    api.deleteItem(item.id).catch(() => {})
+                  }}
+                >
+                  编辑提示词
+                </button>
+              )}
+              <button className="cursor-pointer rounded px-2 py-1 text-sm text-muted-foreground" onClick={() => api.deleteItem(item.id).catch(() => {})}>
+                移除
+              </button>
+            </div>
+          </div>
+        )
+      })}
+
+      <div className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-border bg-popover p-1.5 shadow-xl">
+        {[
+          { key: 'select', icon: MousePointer2, label: '选择' },
+          { key: 'pan', icon: Hand, label: '拖动' },
+          { key: 'generate', icon: Sparkles, label: '出图' },
+        ].map((t) => (
+          <button
+            key={t.key}
+            title={t.label}
+            className={`cursor-pointer rounded-lg p-2 ${tool === t.key ? 'bg-accent text-primary' : 'text-muted-foreground hover:bg-card'}`}
+            onClick={() => {
+              if (t.key === 'generate' && draft) {
+                setDraft(null)
+                setTool('select')
+              } else {
+                setTool(t.key as Tool)
+              }
+            }}
+          >
+            <t.icon className="size-4" />
+          </button>
+        ))}
+        <button title="上传图片" className="cursor-pointer rounded-lg p-2 text-muted-foreground hover:bg-card" onClick={() => fileRef.current?.click()}>
+          <Upload className="size-4" />
+        </button>
+        <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { onUploadFiles(Array.from(e.target.files || [])); e.target.value = '' }} />
+        <div className="mx-1 h-4 w-px bg-border" />
+        <button title="撤销 (Ctrl+Z)" className="cursor-pointer rounded-lg p-2 text-muted-foreground hover:bg-card" onClick={() => undo()}>
+          <Undo2 className="size-4" />
+        </button>
+        <button title="重做 (Ctrl+Y)" className="cursor-pointer rounded-lg p-2 text-muted-foreground hover:bg-card" onClick={() => redo()}>
+          <Redo2 className="size-4" />
+        </button>
+        <button title="显示全部" className="cursor-pointer rounded-lg p-2 text-muted-foreground hover:bg-card" onClick={fitAll}>
+          <Maximize className="size-4" />
+        </button>
+        <div className="mx-1 h-4 w-px bg-border" />
+        <button className="cursor-pointer rounded-lg p-1.5 text-muted-foreground hover:bg-card" onClick={() => setView((v) => ({ ...v, scale: Math.max(0.05, v.scale / 1.2) }))}>
+          <Minus className="size-3.5" />
+        </button>
+        <span className="w-12 text-center text-sm text-muted-foreground">{Math.round(view.scale * 100)}%</span>
+        <button className="cursor-pointer rounded-lg p-1.5 text-muted-foreground hover:bg-card" onClick={() => setView((v) => ({ ...v, scale: Math.min(4, v.scale * 1.2) }))}>
+          <Plus className="size-3.5" />
+        </button>
+      </div>
+
+      {tool === 'generate' && !draft && (
+        <div className="absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded bg-accent px-3 py-1.5 text-sm text-primary">在画布上点击，放置出图占位框</div>
+      )}
+      {selected.length > 1 && (
+        <div className="absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded bg-panel2 px-3 py-1.5 text-sm text-muted-foreground">
+          已选 {selected.length} 张 · Delete 删除 · Ctrl+D 复制
+        </div>
+      )}
+      <div className="absolute bottom-4 right-4 z-10 flex items-center gap-1 text-sm text-dim">
+        <ImagePlus className="size-3.5" /> {items.filter((i) => i.status === 'ready').length} 张图片
+      </div>
+    </div>
+  )
+}

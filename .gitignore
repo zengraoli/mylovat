@@ -1,0 +1,30 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# user data (images, database)
+data/
+
+# local Figma design sources
+/figma-designs/
+
+# API verification scripts and results
+/m0-verify/
+
+# dependencies and build output
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# logs and OS files
+*.log
+.DS_Store
+Thumbs.db

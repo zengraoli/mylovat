@@ -1,0 +1,519 @@
+"""设计 Agent：Responses API + 函数调用循环，后台线程执行，SSE 推送过程。
+
+提问规则写在代码里：ask_count 到 3 之后把 ask_user 从工具列表拿掉；
+出图或改图成功后清零（jobs.reset_ask_count）。对话历史存 agent_items 表，
+每次请求 store:false 重发，重启后仍能接上。
+"""
+
+import base64
+import json
+import logging
+import threading
+import time
+
+import httpx
+
+from . import db, store
+from .deepseek_client import DeepSeekClient, DeepSeekError
+from .events import bus
+from .imaging import agent_jpeg
+from .jobs import create_job, submit_edit, submit_generate
+from .openai_client import OpenAIClient, OpenAIError
+from .placement import find_positions
+from .sizes import QUALITIES, RATIO_SIZES, placeholder_size
+
+MAX_LOOPS = 12
+MAX_ASK_ROUNDS = 3
+
+_runs = {}  # project_id -> {"stop": Event, "thread": Thread}
+_runs_lock = threading.Lock()
+
+SYSTEM_PROMPT = """你是一个图像设计 Agent，在一个左边对话、右边画布的网页工具里帮用户做图。全程用中文回复。
+
+工作方式：
+- 需求清楚，或用户说了「直接做」「不用问我」：不要提问，直接出图，并在回复里写明你自己做了哪些假设。
+- 缺的信息会直接影响成品时才用 ask_user 提问，比如海报上要出现的文字、风格方向、用途。一次最多 3 个问题，每个问题给 2 到 3 个选项。用户回答「随便」「不确定」也算回答，按你自己的判断继续。
+- 改图指令有歧义时（没说改哪张、改哪里）先确认再动手。画布上有多张图而用户说「它」时，先用 ask_user 确认是哪一张。
+- 用户说了要几张就出几张，没说就出一张，绝不多出。
+- 用户给了多张参考图时，先说明每张图用来参考什么（布局、外形、配色），再出图。
+- 写给图像模型的提示词要具体：主体、构图、风格、配色，以及画面上每一段文字的原文和层级。
+- 工具返回后必须写一段收尾的话：做了什么、用了哪些假设、接下来可以怎么改。图上有文字时提醒用户核对错字。不要只回一个链接或空消息。
+- 被内容政策拒绝（moderation_blocked）后：说明原因，给一个合规的替代方案并直接出一版。同一个请求不要换着说法反复重试，替代方案再被拒绝就停下。
+- 用了 web_search 或 read_url 就在回复里列出来源链接。
+- 需要看图时用 view_image；需要知道画布上有什么时用 list_canvas。生成完成后不需要再看图。
+"""
+
+
+def available_tools(ask_count):
+    tools = [ASK_USER, OFFER_SAMPLE, GENERATE_IMAGE, EDIT_IMAGE, WEB_SEARCH, READ_URL, LIST_CANVAS, VIEW_IMAGE]
+    if ask_count >= MAX_ASK_ROUNDS:
+        tools = [t for t in tools if t["name"] != "ask_user"]
+    return tools
+
+
+def is_running(pid):
+    with _runs_lock:
+        return pid in _runs
+
+
+def stop_agent(pid):
+    with _runs_lock:
+        run = _runs.get(pid)
+        if run:
+            run["stop"].set()
+            return True
+    return False
+
+
+def start_agent(pid):
+    with _runs_lock:
+        if pid in _runs:
+            return False
+        run = {"stop": threading.Event()}
+        t = threading.Thread(target=_run_guard, args=(pid, run), daemon=True, name=f"agent-{pid[:8]}")
+        run["thread"] = t
+        _runs[pid] = run
+    t.start()
+    return True
+
+
+def _run_guard(pid, run):
+    try:
+        _run(pid, run["stop"])
+    except OpenAIError as exc:
+        logging.getLogger(__name__).warning("Agent 调用失败，project_id=%s，错误类型=%s", pid, type(exc).__name__)
+        store.add_message(pid, "assistant", "error", {"text": exc.user_message})
+    except DeepSeekError as exc:
+        logging.getLogger(__name__).warning("DeepSeek 调用失败，project_id=%s", pid)
+        store.add_message(pid, "assistant", "error", {"text": str(exc)})
+    except Exception:
+        logging.getLogger(__name__).exception("Agent 运行异常，project_id=%s", pid)
+        store.add_message(pid, "assistant", "error", {"text": "Agent 运行出错，请重试"})
+    finally:
+        with _runs_lock:
+            _runs.pop(pid, None)
+        bus.publish(pid, "agent.status", {"running": False})
+
+
+# ---------- 历史 ----------
+
+def history(pid):
+    rows = db.query("SELECT item FROM agent_items WHERE project_id=? ORDER BY seq", (pid,))
+    return [json.loads(r["item"]) for r in rows]
+
+
+def append_history(pid, items):
+    for item in items:
+        row = db.query_one("SELECT COALESCE(MAX(seq),0)+1 AS seq FROM agent_items WHERE project_id=?", (pid,))
+        db.execute(
+            "INSERT INTO agent_items (id, project_id, seq, item, created_at) VALUES (?,?,?,?,?)",
+            (db.new_id(), pid, row["seq"], json.dumps(item, ensure_ascii=False), db.now()),
+        )
+
+
+def record_user_message(pid, text, ref_asset_ids=None):
+    """保存用户消息（展示 + Agent 历史），引用图以 data URL 发给模型。"""
+    refs = []
+    for aid in ref_asset_ids or []:
+        a = store.get_asset(aid)
+        if a:
+            refs.append({"id": aid, "name": a["id"][:8]})
+    store.add_message(pid, "user", "text", {"text": text, "refs": ref_asset_ids or []})
+    ref_note = "".join(f"\n（用户引用图片 asset_id={aid}）" for aid in ref_asset_ids or [] if store.get_asset(aid))
+    content = [{"type": "input_text", "text": text + ref_note}]
+    for aid in ref_asset_ids or []:
+        a = store.get_asset(aid)
+        if a:
+            b64 = base64.b64encode(agent_jpeg(store.asset_path(a))).decode()
+            content.append({"type": "input_image", "image_url": f"data:image/jpeg;base64,{b64}"})
+    append_history(pid, [{"role": "user", "content": content}])
+
+
+# ---------- 主循环 ----------
+
+def _run(pid, stop):
+    bus.publish(pid, "agent.status", {"running": True})
+    project = store.get_project(pid)
+    if project and project["name"] == "未命名项目":
+        threading.Thread(target=_name_project, args=(pid,), daemon=True).start()
+
+    client = OpenAIClient()
+    ds = DeepSeekClient()
+    for _ in range(MAX_LOOPS):
+        if stop.is_set():
+            return
+        ask_count = store.get_project(pid)["ask_count"]
+        thinking = store.add_message(pid, "assistant", "process", {"pkind": "thinking", "status": "running", "text": "思考中…"})
+        try:
+            output_items, streamed_text = _call_model(pid, client, thinking, stop)
+        except Exception:
+            store.update_message(thinking["id"], {"pkind": "thinking", "status": "done", "text": "思考完成"})
+            raise
+        append_history(pid, output_items)
+        if stop.is_set():
+            return
+        calls = [it for it in output_items if it.get("type") == "function_call"]
+        if not calls:
+            if not streamed_text:
+                store.add_message(pid, "assistant", "text", {"text": "已完成。如果需要调整，告诉我具体要改哪里。"})
+            return
+
+        end_after = False
+        pending = []  # 一次返回多个出图/改图调用时，先放所有占位框再统一等待
+        for call in calls:
+            if stop.is_set():
+                return
+            name = call["name"]
+            args = json.loads(call.get("arguments") or "{}")
+            if name in ("generate_image", "edit_image"):
+                task = _tool_generate(pid, args, stop) if name == "generate_image" else _tool_edit(pid, args, stop)
+                if "job_id" in task:
+                    pending.append((call, task))
+                else:
+                    append_history(pid, [{"type": "function_call_output", "call_id": call["call_id"], "output": json.dumps(task, ensure_ascii=False)}])
+                continue
+            output, end = _dispatch(pid, client, ds, call, name, args, stop)
+            append_history(pid, [{"type": "function_call_output", "call_id": call["call_id"], "output": output}])
+            end_after = end_after or end
+        if pending:
+            _wait_jobs(pid, [t["job_id"] for _, t in pending], stop)
+            for call, task in pending:
+                result = _generation_result(pid, task["proc_id"], task["job_id"], task["item_ids"], [])
+                append_history(pid, [{"type": "function_call_output", "call_id": call["call_id"], "output": json.dumps(result, ensure_ascii=False)}])
+        if end_after:
+            return
+    store.add_message(pid, "assistant", "text", {"text": "这一轮步骤较多，先到这里。需要继续的话直接说。"})
+
+
+def _call_model(pid, client, thinking, stop):
+    """流式调用文本模型，逐字推送回复，返回 (output_items, streamed_text)。"""
+    input_items = [{"role": "developer", "content": SYSTEM_PROMPT}] + history(pid)
+    ask_count = store.get_project(pid)["ask_count"]
+    tools = available_tools(ask_count)
+    assistant_msg = None
+    text_parts = []
+    first_event = False
+    output_items = []
+    try:
+        with client.responses_stream(input_items, tools) as resp:
+            if resp.status_code != 200:
+                body = resp.read()
+                raise OpenAIError(f"文本模型请求失败（HTTP {resp.status_code}）", status=resp.status_code)
+            for line in resp.iter_lines():
+                if stop.is_set():
+                    break
+                if not line or not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if not data:
+                    continue
+                try:
+                    event = json.loads(data)
+                except ValueError:
+                    continue
+                etype = event.get("type", "")
+                if etype == "response.output_text.delta":
+                    if not first_event:
+                        first_event = True
+                        store.update_message(thinking["id"], {"pkind": "thinking", "status": "done", "text": "思考完成"})
+                    text_parts.append(event.get("delta", ""))
+                    if assistant_msg is None:
+                        assistant_msg = store.add_message(pid, "assistant", "text", {"text": "".join(text_parts)})
+                    else:
+                        store.update_message(assistant_msg["id"], {"text": "".join(text_parts)})
+                elif etype in ("response.completed", "response.incomplete", "response.failed"):
+                    response = event.get("response", {})
+                    output_items = response.get("output", [])
+    except httpx.TimeoutException as exc:
+        raise OpenAIError("OpenAI 请求超时，请稍后点重试", kind="timeout") from exc
+    except httpx.HTTPError as exc:
+        raise OpenAIError("连接 OpenAI 中断，请点击重试", kind="connect") from exc
+    if not first_event:
+        store.update_message(thinking["id"], {"pkind": "thinking", "status": "done", "text": "思考完成"})
+    return output_items, "".join(text_parts)
+
+
+def _dispatch(pid, client, ds, call, name, args, stop):
+    """执行一个工具调用，返回 (output, end_loop)。"""
+    if name == "ask_user":
+        questions = args.get("questions", [])[:3]
+        for q in questions:
+            q["options"] = q.get("options", [])[:3]
+        db.execute("UPDATE projects SET ask_count=ask_count+1 WHERE id=?", (pid,))
+        store.add_message(pid, "assistant", "questions", {"questions": questions, "status": "waiting"})
+        return json.dumps({"status": "waiting_user", "note": "问题卡片已展示，等用户回答后继续"}, ensure_ascii=False), True
+
+    if name == "offer_sample":
+        store.add_message(pid, "assistant", "sample", {"assumptions": args.get("assumptions", []), "status": "waiting"})
+        return json.dumps({"status": "waiting_user", "note": "已建议先出示例，等用户确认"}, ensure_ascii=False), True
+
+    if name == "generate_image":
+        result = _tool_generate(pid, args, stop)
+        return json.dumps(result, ensure_ascii=False), False
+
+    if name == "edit_image":
+        result = _tool_edit(pid, args, stop)
+        return json.dumps(result, ensure_ascii=False), False
+
+    if name == "web_search":
+        return _tool_search(pid, ds, args), False
+
+    if name == "read_url":
+        return _tool_read_url(ds, args), False
+
+    if name == "list_canvas":
+        items = store.list_items(pid)
+        lines = []
+        for i, it in enumerate(items, 1):
+            if it["status"] != "ready" or not it.get("asset"):
+                continue
+            a = it["asset"]
+            lines.append(f"{i}. item_id={it['id']} asset_id={it['asset_id']} 名称={it['name']} 尺寸={a['width']}x{a['height']} 来源={a['source']} 提示词={a.get('prompt') or '无'}")
+        return json.dumps({"items": lines or ["画布上还没有图片"]}, ensure_ascii=False), False
+
+    if name == "view_image":
+        it = store.get_item(args.get("item_id", ""))
+        if not it or not it["asset_id"]:
+            return json.dumps({"error": "没找到这张图，先用 list_canvas 查编号"}, ensure_ascii=False), False
+        a = store.get_asset(it["asset_id"])
+        b64 = base64.b64encode(agent_jpeg(store.asset_path(a))).decode()
+        output = [
+            {"type": "input_text", "text": f"图片 {it['name']}（{a['width']}x{a['height']}）："},
+            {"type": "input_image", "image_url": f"data:image/jpeg;base64,{b64}"},
+        ]
+        return output, False
+
+    return json.dumps({"error": f"未知工具 {name}"}), False
+
+
+# ---------- 出图 / 改图工具 ----------
+
+def _wait_jobs(pid, job_ids, stop):
+    while True:
+        rows = [db.query_one("SELECT status FROM jobs WHERE id=?", (j,)) for j in job_ids]
+        if all(r and r["status"] in ("succeeded", "failed") for r in rows):
+            return
+        if stop.wait(0.2):
+            # 用户停止：不再等待，已发出的请求不自动重发
+            return
+
+
+def _tool_generate(pid, args, stop):
+    prompt = args.get("prompt", "")
+    ratio = args.get("ratio", "auto")
+    if ratio not in RATIO_SIZES and ratio != "auto":
+        ratio = "auto"
+    quality = args.get("quality", "auto")
+    if quality not in QUALITIES:
+        quality = "auto"
+    n = max(1, min(4, int(args.get("n", 1) or 1)))
+    refs = [a for a in args.get("reference_asset_ids", []) if store.get_asset(a)]
+    proc = store.add_message(pid, "assistant", "process", {"pkind": "generate", "status": "running", "text": "正在生成图片", "item_ids": []})
+    item_ids, job_id = _create_generation(pid, prompt, ratio, quality, n, refs, args.get("name"))
+    store.update_message(proc["id"], {"pkind": "generate", "status": "running", "text": "正在生成图片", "item_ids": item_ids})
+    return {"proc_id": proc["id"], "job_id": job_id, "item_ids": item_ids}
+
+
+def _create_generation(pid, prompt, ratio, quality, n, refs, name=None):
+    w, h = placeholder_size(ratio)
+    positions = find_positions(store.item_rects(pid), [(w, h)] * n)
+    item_ids = []
+    for x, y in positions:
+        it = store.create_item(
+            pid, x, y, w, h, status="generating",
+            name=name or prompt[:16],
+            payload={"prompt": prompt, "ratio": ratio, "quality": quality, "reference_asset_ids": refs, "origin": "agent"},
+        )
+        item_ids.append(it["id"])
+    job_id = create_job(pid, "generate", item_ids, {"prompt": prompt, "ratio": ratio, "quality": quality, "n": n, "reference_asset_ids": refs})
+    submit_generate(job_id)
+    return item_ids, job_id
+
+
+def _generation_result(pid, proc_id, job_id, item_ids, refs):
+    job = db.query_one("SELECT * FROM jobs WHERE id=?", (job_id,))
+    ok = job["status"] == "succeeded"
+    results = []
+    for iid in item_ids:
+        it = store.get_item(iid)
+        if it and it["status"] == "ready":
+            results.append({"item_id": iid, "asset_id": it["asset_id"], "name": it["name"]})
+    store.update_message(proc_id, {
+        "pkind": "generate", "status": "done" if ok else "failed",
+        "text": "正在生成图片", "item_ids": item_ids,
+        "asset_ids": [r["asset_id"] for r in results],
+    })
+    if ok:
+        return {"status": "success", "images": results, "note": "图片已放到画布上，现在写一段收尾说明"}
+    moderation = job["error"] == "moderation_blocked"
+    if moderation:
+        job_payload = db.loads(job["payload"], {})
+        store.add_message(pid, "assistant", "rejection", {
+            "text": "请求被图像模型的内容政策拒绝，本次操作未产生图片。",
+            "prompt": job_payload.get("prompt", ""),
+        })
+        return {"status": "moderation_blocked", "note": "向用户说明原因，给一个合规的替代方案并直接出一版；不要换说法重试同一个请求"}
+    return {"status": "failed", "error": job["error"] or "生成失败"}
+
+
+def _tool_edit(pid, args, stop):
+    source_item = store.get_item(args.get("item_id", ""))
+    if not source_item or not source_item["asset_id"]:
+        return {"status": "failed", "error": "没找到要改的图，先用 list_canvas 查一遍"}
+    instruction = args.get("instruction", "")
+    ratio = args.get("ratio")
+    tool = "expand" if ratio in RATIO_SIZES else "quick"
+    refs = [a for a in args.get("reference_asset_ids", []) if store.get_asset(a)]
+    proc = store.add_message(pid, "assistant", "process", {"pkind": "generate", "status": "running", "text": "正在修改图片", "item_ids": []})
+    w, h = placeholder_size(ratio) if tool == "expand" else (source_item["width"], source_item["height"])
+    x, y = find_positions(store.item_rects(pid), [(w, h)], near=source_item)[0]
+    item = store.create_item(
+        pid, x, y, w, h, status="generating", name=f"{source_item['name']} · 修改",
+        payload={"tool": tool, "instruction": instruction, "ratio": ratio, "source_item_id": source_item["id"], "origin": "agent", "blur_asset_id": source_item["asset_id"]},
+    )
+    store.update_message(proc["id"], {"pkind": "generate", "status": "running", "text": "正在修改图片", "item_ids": [item["id"]]})
+    job_id = create_job(pid, "edit", [item["id"]], {
+        "tool": tool, "instruction": instruction, "ratio": ratio,
+        "source_item_id": source_item["id"], "quality": args.get("quality") or "auto",
+        "reference_asset_ids": refs,
+    })
+    submit_edit(job_id)
+    _wait_jobs(pid, [job_id], stop)
+    return _generation_result(pid, proc["id"], job_id, [item["id"]], refs)
+
+
+def _tool_search(pid, ds, args):
+    proc = store.add_message(pid, "assistant", "process", {"pkind": "search", "status": "running", "text": "正在联网搜索", "sources": []})
+    try:
+        resp = ds.search(args.get("query", ""), count=8)
+    except DeepSeekError as exc:
+        store.update_message(proc["id"], {"pkind": "search", "status": "failed", "text": "搜索失败", "sources": []})
+        return json.dumps({"error": str(exc)}, ensure_ascii=False)
+    results = resp.get("results", [])
+    sources = [{"title": r.get("title", ""), "url": r.get("url", ""), "site": r.get("site_name", "")} for r in results]
+    store.update_message(proc["id"], {"pkind": "search", "status": "done", "text": f"{len(sources)} 个网页", "sources": sources})
+    slim = [{"title": r.get("title"), "url": r.get("url"), "snippet": r.get("snippet"), "summary": r.get("summary")} for r in results]
+    return json.dumps({"results": slim}, ensure_ascii=False)[:12000]
+
+
+def _tool_read_url(ds, args):
+    try:
+        resp = ds.fetch(args.get("url", ""))
+    except DeepSeekError as exc:
+        return json.dumps({"error": str(exc)}, ensure_ascii=False)
+    content = (resp.get("content") or "")[:6000]
+    return json.dumps({"title": resp.get("title", ""), "content": content}, ensure_ascii=False)
+
+
+# ---------- 项目命名 ----------
+
+def _name_project(pid):
+    rows = db.query("SELECT content FROM messages WHERE project_id=? AND role='user' ORDER BY seq LIMIT 1", (pid,))
+    if not rows:
+        return
+    first = db.loads(rows[0]["content"], {}).get("text", "")
+    name = first.strip().split("\n")[0][:12] or "未命名项目"
+    try:
+        client = OpenAIClient()
+        resp = client.responses([{
+            "role": "user",
+            "content": f"给这个设计需求起一个项目名，不超过 12 个字，只回复名字本身，不要标点：{first[:200]}",
+        }])
+        text = _extract_text(resp).strip().strip("。！？\"' ")
+        if text:
+            name = text[:12]
+    except Exception:
+        pass
+    store.rename_project(pid, name)
+    bus.publish(pid, "project.renamed", {"id": pid, "name": store.get_project(pid)["name"]})
+
+
+def _extract_text(resp):
+    for item in resp.get("output", []):
+        if item.get("type") == "message":
+            for c in item.get("content", []):
+                if c.get("type") == "output_text":
+                    return c.get("text", "")
+    return ""
+
+
+# ---------- 工具 schema（strict） ----------
+
+def _fn(name, description, properties, required):
+    return {
+        "type": "function",
+        "name": name,
+        "description": description,
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": False,
+        },
+    }
+
+
+ASK_USER = _fn(
+    "ask_user", "需求不清楚时向用户提问，一次 1 到 3 个问题，每个 2 到 3 个选项。调用后本轮结束，等用户回答。",
+    {
+        "questions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "options": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["question", "options"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    ["questions"],
+)
+OFFER_SAMPLE = _fn(
+    "offer_sample", "追问多轮仍不明确时，列出当前假设，请用户确认是否先出一版示例。",
+    {"assumptions": {"type": "array", "items": {"type": "string"}}},
+    ["assumptions"],
+)
+GENERATE_IMAGE = _fn(
+    "generate_image", "出一张或一组图。张数严格按用户要求，没说就 1 张。",
+    {
+        "prompt": {"type": "string", "description": "写给图像模型的具体提示词"},
+        "ratio": {"type": "string", "enum": list(RATIO_SIZES.keys()) + ["auto"]},
+        "quality": {"type": "string", "enum": ["auto", "low", "medium", "high"]},
+        "n": {"type": "integer", "minimum": 1, "maximum": 4},
+        "reference_asset_ids": {"type": "array", "items": {"type": "string"}, "description": "参考图的 asset id"},
+        "name": {"type": "string", "description": "图片名称"},
+    },
+    ["prompt", "ratio", "quality", "n", "reference_asset_ids", "name"],
+)
+EDIT_IMAGE = _fn(
+    "edit_image", "改画布上的一张图，结果是新图。需要扩图改比例时传 ratio。",
+    {
+        "item_id": {"type": "string", "description": "画布元素 id，从 list_canvas 或用户引用获得"},
+        "instruction": {"type": "string", "description": "修改说明"},
+        "ratio": {"type": "string", "enum": list(RATIO_SIZES.keys()) + ["auto"], "description": "扩图的新比例，不扩图用 auto"},
+        "quality": {"type": "string", "enum": ["auto", "low", "medium", "high"]},
+        "reference_asset_ids": {"type": "array", "items": {"type": "string"}},
+        "name": {"type": "string"},
+    },
+    ["item_id", "instruction", "ratio", "quality", "reference_asset_ids", "name"],
+)
+WEB_SEARCH = _fn(
+    "web_search", "联网搜索文字资料。",
+    {"query": {"type": "string"}},
+    ["query"],
+)
+READ_URL = _fn(
+    "read_url", "读一个网页的正文。",
+    {"url": {"type": "string"}},
+    ["url"],
+)
+LIST_CANVAS = _fn("list_canvas", "列出画布上的图片：编号、名称、尺寸、来源、提示词。", {}, [])
+VIEW_IMAGE = _fn(
+    "view_image", "查看画布上某张图的内容。",
+    {"item_id": {"type": "string"}},
+    ["item_id"],
+)
