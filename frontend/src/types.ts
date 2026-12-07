@@ -1,12 +1,27 @@
 export interface Project {
   id: string
   name: string
+  active_page_id: string
+  page_count?: number
+  reference_count?: number
+  thumbnail_url?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface CanvasPage {
+  id: string
+  project_id: string
+  name: string
+  position: number
+  item_count: number
   created_at: string
   updated_at: string
 }
 
 export interface Asset {
   id: string
+  name: string
   width: number
   height: number
   source: string
@@ -15,13 +30,42 @@ export interface Asset {
   parent_asset_id: string | null
   url: string
   download_url: string
+  created_at: string
 }
 
 export type ItemStatus = 'ready' | 'generating' | 'failed'
+export type ReferenceOrigin = 'uploaded' | 'generated' | 'edited'
+
+export interface ProjectReference {
+  id: string
+  project_id: string
+  asset_id: string
+  name: string
+  note: string
+  origin: ReferenceOrigin
+  created_at: string
+  updated_at: string
+  asset: Asset
+}
+
+export interface GenerationJob {
+  id: string
+  project_id: string
+  page_id: string
+  kind: 'generate' | 'edit'
+  status: 'queued' | 'running' | 'succeeded' | 'failed'
+  item_ids: string[]
+  error: string | null
+  estimated_seconds: number | null
+  started_at: string | null
+  created_at: string
+  updated_at: string
+}
 
 export interface CanvasItem {
   id: string
   project_id: string
+  page_id: string
   asset_id: string | null
   name: string
   x: number
@@ -37,6 +81,8 @@ export interface CanvasItem {
     quality?: string
     n?: number
     reference_asset_ids?: string[]
+    reference_notes?: Record<string, string>
+    estimated_seconds?: number
     moderation?: boolean
     origin?: 'direct' | 'agent'
     tool?: 'quick' | 'expand' | 'remove_bg'
@@ -70,6 +116,7 @@ export interface Message {
     refs?: string[]
     pkind?: 'thinking' | 'search' | 'generate'
     status?: 'running' | 'done' | 'failed' | 'waiting' | 'answered' | 'accepted'
+    summary?: string
     sources?: Source[]
     item_ids?: string[]
     asset_ids?: string[]
@@ -80,6 +127,7 @@ export interface Message {
     prompt?: string
   }
   created_at: string
+  _live?: boolean
 }
 
 export interface Toast {
@@ -94,6 +142,12 @@ export interface GenerateSettings {
   quality: string
   n: number
   reference_asset_ids: string[]
+}
+
+export interface CanvasView {
+  x: number
+  y: number
+  scale: number
 }
 
 export const RATIOS = ['1:1', '3:4', '4:3', '2:3', '3:2', '9:16', '16:9', 'auto']

@@ -21,4 +21,4 @@ class Config:
     PORT = int(os.environ.get("PORT", "3000"))
 
     MAX_UPLOAD_BYTES = 30 * 1024 * 1024
-    MAX_REFERENCE_BYTES = 20 * 1024 * 1024
+    MAX_REFERENCE_BYTES = 30 * 1024 * 1024

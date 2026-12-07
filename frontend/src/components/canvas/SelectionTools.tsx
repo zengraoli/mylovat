@@ -63,13 +63,13 @@ export default function SelectionTools({ item, fontSize, mode, onMode, onSame, o
   ] as const
 
   return (
-    <div className="flex flex-col items-center gap-1.5" onKeyDown={(e) => e.stopPropagation()}>
-      <div className="flex items-center gap-0.5 rounded-lg border border-border bg-popover p-1 shadow-xl" style={{ fontSize }}>
+    <div className="flex w-max flex-col items-center gap-1.5" onKeyDown={(e) => e.stopPropagation()}>
+      <div className="flex w-max items-center gap-0.5 rounded-lg border border-border bg-popover p-1 shadow-xl" style={{ fontSize }}>
         {tools.map((t) => (
           <button
             key={t.key}
             title={t.label}
-            className={`flex cursor-pointer items-center gap-1 rounded px-2 py-1.5 ${
+            className={`flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-2 py-1.5 ${
               mode === t.key ? 'bg-accent text-primary' : 'text-muted-foreground hover:bg-card hover:text-foreground'
             }`}
             onClick={() => {

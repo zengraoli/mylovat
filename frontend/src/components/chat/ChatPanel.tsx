@@ -7,14 +7,26 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import Composer from './Composer'
 
-function ProcessLine({ msg }: { msg: Message }) {
-  const [open, setOpen] = useState(false)
+export function ProcessLine({ msg }: { msg: Message }) {
   const c = msg.content
+  const [open, setOpen] = useState(Boolean(msg._live && c.summary))
+  useEffect(() => {
+    if (c.pkind === 'thinking' && c.summary && msg._live) setOpen(true)
+  }, [msg.id, msg._live, c.pkind, c.summary])
   if (c.pkind === 'thinking') {
     return (
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        {c.status === 'running' ? <Loader2 className="size-3 animate-spin text-primary" /> : <Sparkles className="size-3 text-dim" />}
-        {c.status === 'running' ? '思考中…' : '思考完成'}
+      <div className="text-xs">
+        <button
+          className="flex cursor-pointer items-center gap-2 text-muted-foreground hover:text-foreground disabled:cursor-default"
+          disabled={!c.summary}
+          onClick={() => setOpen((value) => !value)}
+          aria-expanded={c.summary ? open : undefined}
+        >
+          {c.status === 'running' ? <Loader2 className="size-3 animate-spin text-primary" /> : <Sparkles className="size-3 text-dim" />}
+          {c.status === 'running' ? '思考中…' : '思考完成'}
+          {c.summary && (open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />)}
+        </button>
+        {open && c.summary && <p className="ml-5 mt-2 whitespace-pre-wrap border-l border-border pl-3 text-xs leading-5 text-muted-foreground">{c.summary}</p>}
       </div>
     )
   }
@@ -173,6 +185,7 @@ function SampleCard({ msg, projectId }: { msg: Message; projectId: string }) {
 
 function RejectionCard({ msg }: { msg: Message }) {
   const setDraft = useStore((s) => s.setDraft)
+  const activePageId = useStore((s) => s.activePageId)
   const toast = useStore((s) => s.toast)
   return (
     <div className="rounded-lg border border-[#6A3944] bg-[#352328] p-3">
@@ -187,6 +200,7 @@ function RejectionCard({ msg }: { msg: Message }) {
             y: 0,
             width: 1024,
             height: 1024,
+            page_id: activePageId || undefined,
             prompt: msg.content.prompt,
             ratio: 'auto',
             quality: 'auto',
@@ -204,13 +218,14 @@ function RejectionCard({ msg }: { msg: Message }) {
 
 function ErrorMessage({ msg, projectId }: { msg: Message; projectId: string }) {
   const messages = useStore((s) => s.messages)
+  const activePageId = useStore((s) => s.activePageId)
   const toast = useStore((s) => s.toast)
   const lastUser = [...messages].reverse().find((m) => m.role === 'user' && m.kind === 'text')
   return (
     <div className="flex items-center gap-2 rounded-lg border border-[#6A3944] bg-[#352328] p-3 text-xs text-[#FFB1B1]">
       <span className="flex-1">{msg.content.text}</span>
       {lastUser && (
-        <Button variant="secondary" size="sm" onClick={() => api.sendMessage(projectId, lastUser.content.text || '', lastUser.content.refs || []).catch((e) => toast(e.message))}>
+        <Button variant="secondary" size="sm" onClick={() => api.retryAgent(projectId, activePageId || undefined).catch((e) => toast(e.message))}>
           <RefreshCw /> 重试
         </Button>
       )}
@@ -219,7 +234,7 @@ function ErrorMessage({ msg, projectId }: { msg: Message; projectId: string }) {
 }
 
 function MessageRow({ msg, projectId }: { msg: Message; projectId: string }) {
-  const items = useStore((s) => s.items)
+  const references = useStore((s) => s.references)
   if (msg.kind === 'process') return <ProcessLine msg={msg} />
   if (msg.kind === 'questions') return <QuestionCard msg={msg} projectId={projectId} />
   if (msg.kind === 'sample') return <SampleCard msg={msg} projectId={projectId} />
@@ -232,10 +247,10 @@ function MessageRow({ msg, projectId }: { msg: Message; projectId: string }) {
           {(msg.content.refs || []).length > 0 && (
             <div className="mb-1.5 flex flex-wrap gap-1">
               {(msg.content.refs || []).map((id) => {
-                const item = items.find((i) => i.asset_id === id)
+                const reference = references.find((ref) => ref.asset_id === id)
                 return (
-                  <span key={id} className="rounded bg-panel2 px-1.5 py-0.5 text-xs text-primary">
-                    ▧ {item?.name || '图片'}
+                  <span key={id} className="rounded bg-panel2 px-1.5 py-0.5 text-xs text-primary" title={reference?.note || reference?.name}>
+                    ▧ {reference?.name || '图片'}{reference?.note ? ` · ${reference.note}` : ''}
                   </span>
                 )
               })}
@@ -248,7 +263,7 @@ function MessageRow({ msg, projectId }: { msg: Message; projectId: string }) {
   }
   return (
     <div>
-      <p className="mb-1 text-xs font-medium text-dim">NOVA Agent</p>
+      <p className="mb-1 text-xs font-medium text-dim">mylovart Agent</p>
       <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground/90">{msg.content.text}</p>
     </div>
   )

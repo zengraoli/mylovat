@@ -46,7 +46,7 @@ export default function ProjectsPage() {
     <div className="mx-auto flex h-full max-w-5xl flex-col px-8 py-6">
       <header className="flex items-center justify-between">
         <Logo />
-        <span className="text-xs text-dim">本地单人版 · v0.1</span>
+        <span className="text-xs text-dim">本地单人版 · v0.2</span>
       </header>
 
       <div className="mt-16">
@@ -82,13 +82,22 @@ export default function ProjectsPage() {
                 className="group cursor-pointer rounded-xl border border-border bg-panel transition-colors hover:border-[#40513C]"
                 onClick={() => navigate(`/project/${p.id}`)}
               >
-                <div className="flex h-32 items-center justify-center rounded-t-xl bg-panel2">
-                  <ImagePlus className="size-8 text-dim" />
+                <div className="flex h-32 items-center justify-center overflow-hidden rounded-t-xl bg-panel2">
+                  {p.thumbnail_url ? (
+                    <img
+                      src={p.thumbnail_url}
+                      alt={`${p.name}的第一张画布图片`}
+                      className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <ImagePlus className="size-8 text-dim" />
+                  )}
                 </div>
                 <div className="flex items-center justify-between px-3 py-2.5">
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium">{p.name}</p>
-                    <p className="mt-0.5 text-xs text-dim">{new Date(p.updated_at).toLocaleString('zh-CN')}</p>
+                    <p className="mt-0.5 text-xs text-dim">{p.page_count || 1} 个页面 · {new Date(p.updated_at).toLocaleString('zh-CN')}</p>
                   </div>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>

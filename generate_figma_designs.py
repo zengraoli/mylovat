@@ -67,7 +67,7 @@ class SVG:
 def logo(s, x=24, y=34):
     s.rect(x, y-18, 26, 26, C["accent"], 8)
     s.path(f'M{x+7} {y-5} L{x+12} {y-10} L{x+17} {y-5} L{x+22} {y-10}', stroke=C["accentText"], sw=2)
-    s.text(x+38, y+2, "NOVA", 19, C["text"], 700, spacing=1.5)
+    s.text(x+38, y+2, "mylovart", 19, C["text"], 700, spacing=1.5)
 
 def topbar(s, project="未命名项目", back=False):
     s.rect(0, 0, 1440, 64, C["panel"])
@@ -126,7 +126,7 @@ def user_msg(s, y, text, ref=False):
 
 def agent_label(s, y):
     s.avatar(30, y-4, "N")
-    s.text(54, y, "NOVA Agent", 12, C["muted"], 600)
+    s.text(54, y, "mylovart Agent", 12, C["muted"], 600)
 
 def poster(s, x, y, w=340, h=420, selected=False):
     s.rect(x, y, w, h, "url(#poster)", 4, C["accent"] if selected else C["line2"], 2 if selected else 1, filter="shadow")
@@ -356,7 +356,7 @@ s.save("06-system-states.svg")
 
 files = sorted(OUT.glob('0*.svg'))
 board = ['<svg xmlns="http://www.w3.org/2000/svg" width="4452" height="1944" viewBox="0 0 4452 1944">',
-         '<title>NOVA 图像设计工具 · v0.1 全页面设计</title>',
+         '<title>mylovart 图像设计工具 · v0.1 全页面设计</title>',
          '<rect width="4452" height="1944" fill="#080A0D"/>']
 for i, path in enumerate(files):
     col, row = i % 3, i // 3

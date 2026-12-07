@@ -6,6 +6,7 @@
 """
 
 import json
+import logging
 import time
 
 import httpx
@@ -90,6 +91,7 @@ class OpenAIClient:
             except httpx.TimeoutException as exc:
                 raise OpenAIError("OpenAI 请求超时，请稍后点重试", kind="timeout") from exc
             except httpx.HTTPError as exc:
+                logging.getLogger(__name__).warning("OpenAI 网络请求中断，异常类型=%s", type(exc).__name__)
                 raise OpenAIError("网络请求失败，请稍后重试", kind="connect") from exc
 
             if resp.status_code == 200:

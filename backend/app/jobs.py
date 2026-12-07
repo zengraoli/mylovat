@@ -16,7 +16,8 @@ from .imaging import (
     to_png_bytes,
 )
 from .openai_client import ModerationBlocked, OpenAIError
-from .sizes import fit_size, size_for_ratio
+from .progress import estimate_seconds
+from .sizes import RATIO_SIZES, fit_size, placeholder_size, size_for_ratio
 
 executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="image-job")
 
@@ -28,19 +29,42 @@ def get_client():
 
 
 def set_job(job_id, status, error=None):
-    db.execute("UPDATE jobs SET status=?, error=?, updated_at=? WHERE id=?", (status, error, db.now(), job_id))
+    previous = db.query_one("SELECT * FROM jobs WHERE id=?", (job_id,))
+    if not previous:
+        return
+    ts = db.now()
+    started_at = previous["started_at"]
+    if status == "running" and not started_at:
+        started_at = ts
+    db.execute(
+        "UPDATE jobs SET status=?, error=?, started_at=?, updated_at=? WHERE id=?",
+        (status, error, started_at, ts, job_id),
+    )
     job = db.query_one("SELECT * FROM jobs WHERE id=?", (job_id,))
-    if job:
-        bus.publish(job["project_id"], "job.updated", {"id": job_id, "status": status, "error": error})
+    bus.publish(job["project_id"], "job.updated", store.job_to_dict(job))
 
 
-def create_job(pid, kind, item_ids, payload):
+def create_job(pid, kind, item_ids, payload, page_id=None):
+    first_item = store.get_item(item_ids[0]) if item_ids else None
+    page_id = page_id or (first_item["page_id"] if first_item else store.get_project(pid)["active_page_id"])
+    if kind == "generate":
+        width, height = placeholder_size(payload.get("ratio", "auto"))
+    elif payload.get("tool") == "expand":
+        width, height = RATIO_SIZES[payload["ratio"]]
+    else:
+        width, height = first_item["width"], first_item["height"]
+    payload = {**payload, "estimated_seconds": estimate_seconds(width, height, payload.get("quality", "auto"), kind)}
+    for iid in item_ids:
+        item = store.get_item(iid)
+        if item:
+            store.update_item(iid, publish=False, payload={**db.loads(item["payload"], {}), "estimated_seconds": payload["estimated_seconds"]})
     jid = db.new_id()
     ts = db.now()
     db.execute(
-        "INSERT INTO jobs (id, project_id, kind, status, item_ids, payload, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
-        (jid, pid, kind, "queued", db.dumps(item_ids), db.dumps(payload), ts, ts),
+        "INSERT INTO jobs (id, project_id, page_id, kind, status, item_ids, payload, started_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (jid, pid, page_id, kind, "queued", db.dumps(item_ids), db.dumps(payload), None, ts, ts),
     )
+    bus.publish(pid, "job.updated", store.job_to_dict(db.query_one("SELECT * FROM jobs WHERE id=?", (jid,))))
     return jid
 
 
@@ -88,8 +112,20 @@ def save_result_asset(pid, b64, source, prompt, params, parent_asset_id=None):
     asset = store.create_asset(
         pid, filename, img.width, img.height, source,
         prompt=prompt, params=params, parent_asset_id=parent_asset_id,
+        name=(prompt or "生成图片").strip().split("\n")[0][:32],
     )
+    store.ensure_reference(pid, asset["id"], "generated" if source == "generated" else "edited")
     return asset
+
+
+def prompt_with_reference_notes(prompt, reference_ids, reference_notes):
+    lines = []
+    for index, asset_id in enumerate(reference_ids or [], 1):
+        note = (reference_notes or {}).get(asset_id, "")
+        lines.append(f"参考图 {index}（asset_id={asset_id}）：{note or '作为画面参考'}")
+    if not lines:
+        return prompt
+    return prompt + "\n\n请按以下说明分别使用参考图：\n" + "\n".join(lines)
 
 
 def run_generate(job_id):
@@ -108,8 +144,9 @@ def run_generate(job_id):
             a = store.get_asset(aid)
             if a:
                 ref_paths.append(store.asset_path(a))
+        model_prompt = prompt_with_reference_notes(payload["prompt"], refs, payload.get("reference_notes"))
         resp = client.generate_images(
-            payload["prompt"],
+            model_prompt,
             size_for_ratio(payload.get("ratio", "auto")),
             payload.get("quality", "auto"),
             len(item_ids),
@@ -207,11 +244,15 @@ def run_edit(job_id):
     try:
         source_item = store.get_item(payload["source_item_id"])
         source_asset = store.get_asset(source_item["asset_id"])
+        if source_item["page_id"] != job["page_id"]:
+            raise OpenAIError("原图与任务页面不一致，请重新选择图片")
         paths, prompt, size, background, fmt, cleanup = build_edit_request(job, source_asset)
-        for aid in payload.get("reference_asset_ids") or []:
+        edit_refs = payload.get("reference_asset_ids") or []
+        for aid in edit_refs:
             a = store.get_asset(aid)
             if a:
                 paths.append(store.asset_path(a))
+        prompt = prompt_with_reference_notes(prompt, edit_refs, payload.get("reference_notes"))
         client = get_client()
         resp = client.edit_images(prompt, paths, size, payload.get("quality") or "auto", 1, background=background, output_format=fmt)
         data = resp.get("data", [])

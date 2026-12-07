@@ -14,6 +14,15 @@ CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     ask_count INTEGER NOT NULL DEFAULT 0,
+    active_page_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pages (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    position INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -21,6 +30,7 @@ CREATE TABLE IF NOT EXISTS assets (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
     filename TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
     width INTEGER NOT NULL,
     height INTEGER NOT NULL,
     source TEXT NOT NULL,
@@ -32,6 +42,7 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE TABLE IF NOT EXISTS items (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
+    page_id TEXT,
     asset_id TEXT,
     name TEXT NOT NULL DEFAULT '',
     x REAL NOT NULL,
@@ -57,11 +68,13 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
+    page_id TEXT,
     kind TEXT NOT NULL,
     status TEXT NOT NULL,
     item_ids TEXT,
     error TEXT,
     payload TEXT,
+    started_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -71,6 +84,16 @@ CREATE TABLE IF NOT EXISTS agent_items (
     seq INTEGER NOT NULL,
     item TEXT NOT NULL,
     created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_references (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    origin TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(project_id, asset_id)
 );
 CREATE INDEX IF NOT EXISTS idx_items_project ON items(project_id);
 CREATE INDEX IF NOT EXISTS idx_messages_project ON messages(project_id, seq);
@@ -110,9 +133,83 @@ def close_db(exc=None):
         _local.conn = None
 
 
+def backup_database(conn: sqlite3.Connection) -> Path:
+    backup_dir = Config.DATA_DIR / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = backup_dir / f"app-v02-{stamp}.db"
+    target = sqlite3.connect(str(path))
+    try:
+        conn.backup(target)
+    finally:
+        target.close()
+    return path
+
+
+def _ensure_column(conn, table, column, declaration):
+    columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in columns:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+
+
+def _backfill_project(conn, project_id):
+    ts = now()
+    page = conn.execute(
+        "SELECT * FROM pages WHERE project_id=? ORDER BY position, created_at LIMIT 1", (project_id,)
+    ).fetchone()
+    if page is None:
+        page_id = new_id()
+        conn.execute(
+            "INSERT INTO pages (id, project_id, name, position, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+            (page_id, project_id, "页面 1", 1, ts, ts),
+        )
+    else:
+        page_id = page["id"]
+    conn.execute("UPDATE items SET page_id=? WHERE project_id=? AND page_id IS NULL", (page_id, project_id))
+    conn.execute("UPDATE jobs SET page_id=? WHERE project_id=? AND page_id IS NULL", (page_id, project_id))
+    conn.execute(
+        "UPDATE projects SET active_page_id=? WHERE id=? AND (active_page_id IS NULL OR active_page_id NOT IN (SELECT id FROM pages WHERE project_id=?))",
+        (page_id, project_id, project_id),
+    )
+    conn.execute(
+        """INSERT INTO project_references (id, project_id, asset_id, note, origin, created_at, updated_at)
+           SELECT id, ?, id, '', CASE source WHEN 'generated' THEN 'generated' WHEN 'edited' THEN 'edited' ELSE 'uploaded' END, created_at, created_at
+           FROM assets WHERE project_id=? ON CONFLICT(project_id, asset_id) DO NOTHING""",
+        (project_id, project_id),
+    )
+    conn.execute(
+        """UPDATE assets SET name=COALESCE((
+               SELECT name FROM items WHERE items.asset_id=assets.id AND items.name<>'' ORDER BY items.created_at LIMIT 1
+           ), '') WHERE project_id=? AND name=''""",
+        (project_id,),
+    )
+
+
 def init_db():
-    get_db().executescript(SCHEMA)
-    get_db().commit()
+    conn = get_db()
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
+        backup_database(conn)
+    conn.executescript(SCHEMA)
+    for table, column, declaration in (
+        ("projects", "active_page_id", "TEXT"),
+        ("assets", "name", "TEXT NOT NULL DEFAULT ''"),
+        ("items", "page_id", "TEXT"),
+        ("jobs", "page_id", "TEXT"),
+        ("jobs", "started_at", "TEXT"),
+    ):
+        _ensure_column(conn, table, column, declaration)
+    conn.executescript("""
+        CREATE INDEX IF NOT EXISTS idx_pages_project_position ON pages(project_id, position);
+        CREATE INDEX IF NOT EXISTS idx_items_project_page ON items(project_id, page_id);
+        CREATE INDEX IF NOT EXISTS idx_jobs_project_page_status ON jobs(project_id, page_id, status);
+        CREATE INDEX IF NOT EXISTS idx_references_project_created ON project_references(project_id, created_at);
+    """)
+    project_ids = [r["id"] for r in conn.execute("SELECT id FROM projects").fetchall()]
+    for project_id in project_ids:
+        with conn:
+            _backfill_project(conn, project_id)
+    conn.execute("PRAGMA user_version=2")
+    conn.commit()
 
 
 def query(sql: str, args=()) -> list[dict]:

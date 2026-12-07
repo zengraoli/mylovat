@@ -4,11 +4,13 @@ import Konva from 'konva'
 import { Hand, ImagePlus, Maximize, Minus, MousePointer2, Plus, Redo2, Sparkles, Undo2, Upload } from 'lucide-react'
 import { api } from '@/api'
 import { useStore, type Draft } from '@/store'
-import type { CanvasItem } from '@/types'
+import type { CanvasItem, CanvasView } from '@/types'
+import { middlePanView, wheelView } from '@/lib/canvasGestures'
 import { useImage } from './useImage'
 import GeneratingNode from './GeneratingNode'
 import GeneratePanel from './GeneratePanel'
 import SelectionTools, { type EditMode } from './SelectionTools'
+import CenteredFloatingPanel from './CenteredFloatingPanel'
 import ImageInfoCard from './ImageInfoCard'
 
 const RATIO_SIZES: Record<string, [number, number]> = {
@@ -25,8 +27,13 @@ type Tool = 'select' | 'pan' | 'generate'
 
 interface Props {
   projectId: string
+  pageId: string
   onUploadFiles: (files: File[]) => void
 }
+
+const EMPTY_ITEMS: CanvasItem[] = []
+const EMPTY_SELECTION: string[] = []
+const DEFAULT_VIEW: CanvasView = { x: 40, y: 40, scale: 0.5 }
 
 function ImageNode({
   item,
@@ -68,9 +75,12 @@ function ImageNode({
   )
 }
 
-export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
-  const items = useStore((s) => s.items)
-  const selectedIds = useStore((s) => s.selectedIds)
+export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props) {
+  const items = useStore((s) => s.itemsByPage[pageId] || EMPTY_ITEMS)
+  const selectedIds = useStore((s) => s.selectedByPage[pageId] || EMPTY_SELECTION)
+  const jobs = useStore((s) => s.jobs)
+  const view = useStore((s) => s.viewsByPage[pageId] || DEFAULT_VIEW)
+  const setPageView = useStore((s) => s.setView)
   const setSelection = useStore((s) => s.setSelection)
   const draft = useStore((s) => s.draft)
   const setDraft = useStore((s) => s.setDraft)
@@ -80,7 +90,7 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
   const toast = useStore((s) => s.toast)
 
   const [tool, setTool] = useState<Tool>('select')
-  const [view, setView] = useState({ x: 40, y: 40, scale: 0.5 })
+  const [isMiddlePanning, setIsMiddlePanning] = useState(false)
   const [size, setSize] = useState({ w: 800, h: 600 })
   const [mode, setMode] = useState<EditMode>(null)
   const [busy, setBusy] = useState(false)
@@ -97,6 +107,42 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
   const fittedRef = useRef(false)
   const seenGenerating = useRef<Set<string>>(new Set())
   const fileRef = useRef<HTMLInputElement>(null)
+  const middlePan = useRef<{ pointer: { x: number; y: number }; view: CanvasView } | null>(null)
+  const suppressClick = useRef(false)
+
+  const setView = useCallback((update: CanvasView | ((current: CanvasView) => CanvasView)) => {
+    setPageView(pageId, update)
+  }, [pageId, setPageView])
+
+  const stopMiddlePan = useCallback(() => {
+    if (!middlePan.current) return
+    middlePan.current = null
+    setIsMiddlePanning(false)
+    setTimeout(() => { suppressClick.current = false }, 0)
+  }, [])
+
+  useEffect(() => {
+    if (!isMiddlePanning) return
+    const onMove = (event: MouseEvent) => {
+      if (!middlePan.current) return
+      setView(middlePanView(middlePan.current.view, middlePan.current.pointer, { x: event.clientX, y: event.clientY }))
+    }
+    const onUp = (event: MouseEvent) => {
+      if (event.button === 1) stopMiddlePan()
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', stopMiddlePan)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', stopMiddlePan)
+    }
+  }, [isMiddlePanning, setView, stopMiddlePan])
+
+  useEffect(() => () => {
+    middlePan.current = null
+  }, [])
 
   useEffect(() => {
     const el = containerRef.current
@@ -125,6 +171,10 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
       y: (size.h - (maxY - minY) * scale) / 2 - minY * scale,
     })
   }, [items, draft, size])
+
+  useEffect(() => {
+    fittedRef.current = false
+  }, [pageId])
 
   useEffect(() => {
     if (!fittedRef.current && size.w > 0) {
@@ -178,16 +228,20 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
 
   const onWheel = (e: Konva.KonvaEventObject<WheelEvent>) => {
     e.evt.preventDefault()
-    const stage = e.target.getStage()
-    const pointer = stage?.getPointerPosition()
-    if (!pointer) return
-    const factor = e.evt.deltaY > 0 ? 0.9 : 1.1
-    setView((v) => {
-      const scale = Math.min(4, Math.max(0.05, v.scale * factor))
-      const worldX = (pointer.x - v.x) / v.scale
-      const worldY = (pointer.y - v.y) / v.scale
-      return { scale, x: pointer.x - worldX * scale, y: pointer.y - worldY * scale }
-    })
+    const pointer = e.target.getStage()?.getPointerPosition() || { x: 0, y: 0 }
+    setView((current) => wheelView(current, e.evt, pointer))
+  }
+
+  const onStageMouseDown = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    if (e.evt.button !== 1) return
+    e.evt.preventDefault()
+    e.cancelBubble = true
+    suppressClick.current = true
+    middlePan.current = {
+      pointer: { x: e.evt.clientX, y: e.evt.clientY },
+      view: { ...view },
+    }
+    setIsMiddlePanning(true)
   }
 
   const snapshotSelected = () => {
@@ -270,10 +324,10 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
       duplicateSelected()
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
       e.preventDefault()
-      undo()
+      undo(pageId)
     } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
       e.preventDefault()
-      redo()
+      redo(pageId)
     } else if (e.key === 'Escape') {
       setSelection([])
       setMode(null)
@@ -285,10 +339,14 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
 
   const placeDraft = (wx: number, wy: number, ratio = '1:1') => {
     const [w, h] = RATIO_SIZES[ratio] || RATIO_SIZES['1:1']
-    setDraft({ x: wx - w / 2, y: wy - h / 2, width: w, height: h, prompt: '', ratio, quality: 'auto', n: 1, reference_asset_ids: [] })
+    setDraft({ x: wx - w / 2, y: wy - h / 2, width: w, height: h, page_id: pageId, prompt: '', ratio, quality: 'auto', n: 1, reference_asset_ids: [] })
   }
 
   const onStageClick = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    if (suppressClick.current) {
+      suppressClick.current = false
+      return
+    }
     if (e.target !== e.target.getStage()) return
     if (tool === 'generate') {
       const stage = e.target.getStage()!
@@ -304,6 +362,7 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
 
   const onImageClick = (e: Konva.KonvaEventObject<MouseEvent>, item: CanvasItem) => {
     e.cancelBubble = true
+    if (suppressClick.current || isMiddlePanning) return
     if (pickRef && item.asset_id && draft) {
       if (!draft.reference_asset_ids.includes(item.asset_id)) {
         setDraft({ ...draft, reference_asset_ids: [...draft.reference_asset_ids, item.asset_id] })
@@ -331,6 +390,7 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
       y: item.y,
       width: w,
       height: h,
+      page_id: pageId,
       prompt: item.asset.prompt || '',
       ratio,
       quality: params.quality || 'auto',
@@ -379,13 +439,14 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
         y={view.y}
         scaleX={view.scale}
         scaleY={view.scale}
-        draggable={tool === 'pan'}
+        draggable={tool === 'pan' && !isMiddlePanning}
         onDragEnd={(e) => {
-          if (e.target === e.target.getStage()) setView((v) => ({ ...v, x: e.target.x(), y: e.target.y() }))
+          if (!isMiddlePanning && e.target === e.target.getStage()) setView((v) => ({ ...v, x: e.target.x(), y: e.target.y() }))
         }}
         onWheel={onWheel}
+        onMouseDown={onStageMouseDown}
         onClick={onStageClick}
-        style={{ cursor: tool === 'pan' ? 'grab' : tool === 'generate' ? 'crosshair' : 'default' }}
+        style={{ cursor: isMiddlePanning ? 'grabbing' : tool === 'pan' ? 'grab' : tool === 'generate' ? 'crosshair' : 'default' }}
       >
         <Layer>
           {items.map((item) =>
@@ -394,7 +455,7 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
                 key={item.id}
                 item={item}
                 selected={selectedIds.includes(item.id)}
-                draggable={tool === 'select'}
+                draggable={tool === 'select' && !isMiddlePanning}
                 nodeRef={(node) => {
                   if (node) nodeRefs.current.set(item.id, node)
                   else nodeRefs.current.delete(item.id)
@@ -404,7 +465,7 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
                 onDragEnd={(e) => onImageDragEnd(e, item)}
               />
             ) : item.status === 'generating' ? (
-              <GeneratingNode key={item.id} item={item} zoom={view.scale} />
+              <GeneratingNode key={item.id} item={item} job={Object.values(jobs).find((job) => job.item_ids.includes(item.id))} zoom={view.scale} />
             ) : (
               <Group key={item.id} x={item.x} y={item.y}>
                 <Rect width={item.width} height={item.height} fill="#171C22" cornerRadius={6} stroke="#6A3944" strokeWidth={2} dash={[8, 6]} />
@@ -472,7 +533,11 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
       )}
 
       {single && singleScreen && !infoItem && (
-        <div className="absolute z-20" style={{ left: Math.max(8, singleScreen.x), top: Math.max(8, singleScreen.y - 44 - (mode ? 8 : 0)) }}>
+        <CenteredFloatingPanel
+          anchorX={singleScreen.x + single.width * view.scale / 2}
+          top={Math.max(8, singleScreen.y - 44 - (mode ? 8 : 0))}
+          containerWidth={size.w}
+        >
           <SelectionTools
             item={single}
             fontSize={toolbarFontSize}
@@ -491,7 +556,7 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
             busy={busy}
             setBusy={setBusy}
           />
-        </div>
+        </CenteredFloatingPanel>
       )}
 
       {single && singleScreen && (
@@ -518,6 +583,7 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
           >
             <GeneratePanel
               projectId={projectId}
+              pageId={pageId}
               draft={draft}
               onChange={(d) => {
                 if (d.ratio !== draft.ratio) {
@@ -556,6 +622,7 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
                       y: item.y,
                       width: item.width,
                       height: item.height,
+                      page_id: pageId,
                       prompt: item.payload.prompt || '',
                       ratio: item.payload.ratio || 'auto',
                       quality: item.payload.quality || 'auto',
@@ -603,10 +670,10 @@ export default function CanvasBoard({ projectId, onUploadFiles }: Props) {
         </button>
         <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { onUploadFiles(Array.from(e.target.files || [])); e.target.value = '' }} />
         <div className="mx-1 h-4 w-px bg-border" />
-        <button title="撤销 (Ctrl+Z)" className="cursor-pointer rounded-lg p-2 text-muted-foreground hover:bg-card" onClick={() => undo()}>
+        <button title="撤销 (Ctrl+Z)" className="cursor-pointer rounded-lg p-2 text-muted-foreground hover:bg-card" onClick={() => undo(pageId)}>
           <Undo2 className="size-4" />
         </button>
-        <button title="重做 (Ctrl+Y)" className="cursor-pointer rounded-lg p-2 text-muted-foreground hover:bg-card" onClick={() => redo()}>
+        <button title="重做 (Ctrl+Y)" className="cursor-pointer rounded-lg p-2 text-muted-foreground hover:bg-card" onClick={() => redo(pageId)}>
           <Redo2 className="size-4" />
         </button>
         <button title="显示全部" className="cursor-pointer rounded-lg p-2 text-muted-foreground hover:bg-card" onClick={fitAll}>

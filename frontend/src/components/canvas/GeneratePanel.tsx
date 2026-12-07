@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
-import { Link2, Loader2, Settings2, Sparkles, Upload, X } from 'lucide-react'
+import { Library, Link2, Loader2, Settings2, Sparkles, Upload, X } from 'lucide-react'
 import { api } from '@/api'
+import { useStore } from '@/store'
 import { mergeRefIds } from '@/lib/refs'
 import type { Draft } from '@/store'
 import { QUALITIES, RATIOS } from '@/types'
@@ -11,6 +12,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 
 interface Props {
   projectId: string
+  pageId: string
   draft: Draft
   onChange: (draft: Draft) => void
   onClose: () => void
@@ -18,9 +20,11 @@ interface Props {
   onToast: (text: string) => void
 }
 
-export default function GeneratePanel({ projectId, draft, onChange, onClose, onPickFromCanvas, onToast }: Props) {
+export default function GeneratePanel({ projectId, pageId, draft, onChange, onClose, onPickFromCanvas, onToast }: Props) {
   const [generating, setGenerating] = useState(false)
+  const [libraryOpen, setLibraryOpen] = useState(false)
   const [urlOpen, setUrlOpen] = useState(false)
+  const references = useStore((s) => s.references)
   const [url, setUrl] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -34,6 +38,7 @@ export default function GeneratePanel({ projectId, draft, onChange, onClose, onP
         quality: draft.quality,
         n: draft.n,
         reference_asset_ids: draft.reference_asset_ids,
+        page_id: pageId,
         x: draft.x,
         y: draft.y,
       })
@@ -81,6 +86,38 @@ export default function GeneratePanel({ projectId, draft, onChange, onClose, onP
         <Button variant="ghost" size="sm" onClick={() => fileRef.current?.click()}>
           <Upload /> 参考图
         </Button>
+        <Popover open={libraryOpen} onOpenChange={setLibraryOpen}>
+          <PopoverTrigger asChild>
+            <Button variant="ghost" size="sm">
+              <Library /> 参考库
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent className="max-h-64 w-72 overflow-y-auto">
+            <p className="mb-2 text-sm text-muted-foreground">与对话共用项目参考素材</p>
+            {references.length === 0 ? (
+              <p className="py-4 text-center text-xs text-dim">参考库还是空的</p>
+            ) : (
+              <div className="space-y-1">
+                {references.map((ref) => (
+                  <button
+                    key={ref.id}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded p-1.5 text-left hover:bg-card"
+                    onClick={() => {
+                      onChange({ ...draft, reference_asset_ids: mergeRefIds(draft.reference_asset_ids, [ref.asset_id]) })
+                      setLibraryOpen(false)
+                    }}
+                  >
+                    <img src={ref.asset.url} className="size-9 rounded object-cover" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs text-foreground">{ref.name}</span>
+                      <span className="block truncate text-xs text-dim">{ref.note || `${ref.asset.width}×${ref.asset.height}`}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </PopoverContent>
+        </Popover>
         <Button variant="ghost" size="sm" onClick={onPickFromCanvas}>
           <Sparkles /> 从画布选
         </Button>
@@ -98,7 +135,7 @@ export default function GeneratePanel({ projectId, draft, onChange, onClose, onP
                 size="sm"
                 onClick={async () => {
                   try {
-                    const resp = await api.uploadUrl(projectId, url.trim())
+                    const resp = await api.uploadUrl(projectId, url.trim(), pageId)
                     addRef(resp.item.asset_id!)
                     setUrlOpen(false)
                     setUrl('')
@@ -122,7 +159,7 @@ export default function GeneratePanel({ projectId, draft, onChange, onClose, onP
             const files = Array.from(e.target.files || [])
             if (!files.length) return
             try {
-              const resp = await api.uploadFiles(projectId, files)
+              const resp = await api.uploadFiles(projectId, files, pageId)
               const newIds = resp.items.map((it) => it.asset_id).filter((id): id is string => !!id)
               onChange({
                 ...draft,

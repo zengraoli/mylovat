@@ -1,4 +1,4 @@
-import type { CanvasItem, GenerateSettings, Message, Project } from './types'
+import type { CanvasItem, CanvasPage, GenerateSettings, GenerationJob, Message, Project, ProjectReference } from './types'
 
 async function req<T>(url: string, options?: RequestInit): Promise<T> {
   const resp = await fetch(url, options)
@@ -15,43 +15,67 @@ function json(method: string, body?: any): RequestInit {
   }
 }
 
+export interface ProjectState {
+  project: Project
+  pages: CanvasPage[]
+  active_page_id: string
+  items: CanvasItem[]
+  messages: Message[]
+  references: ProjectReference[]
+  jobs: GenerationJob[]
+  agent_running: boolean
+}
+
+async function uploadRequest(pid: string, path: string, files: File[], pageId?: string) {
+  const form = new FormData()
+  files.forEach((file) => form.append('file', file, file.name))
+  if (pageId) form.append('page_id', pageId)
+  const resp = await fetch(`/api/projects/${pid}/${path}`, { method: 'POST', body: form })
+  const data = await resp.json().catch(() => ({}))
+  if (!resp.ok) throw new Error(data.error || '上传失败')
+  return data
+}
+
 export const api = {
   listProjects: () => req<Project[]>('/api/projects'),
   createProject: (name: string) => req<Project>('/api/projects', json('POST', { name })),
   renameProject: (id: string, name: string) => req<Project>(`/api/projects/${id}`, json('PATCH', { name })),
   deleteProject: (id: string) => req(`/api/projects/${id}`, json('DELETE')),
-  getState: (id: string) =>
-    req<{ project: Project; items: CanvasItem[]; messages: Message[]; agent_running: boolean }>(
-      `/api/projects/${id}/state`,
-    ),
-  updateItem: (id: string, fields: Partial<CanvasItem>) =>
-    req<CanvasItem>(`/api/items/${id}`, json('PATCH', fields)),
+  getState: (id: string) => req<ProjectState>(`/api/projects/${id}/state`),
+  createPage: (pid: string) => req<{ page: CanvasPage; active_page_id: string }>(`/api/projects/${pid}/pages`, json('POST')),
+  renamePage: (pageId: string, name: string) => req<CanvasPage>(`/api/pages/${pageId}`, json('PATCH', { name })),
+  deletePage: (pageId: string) => req<{ active_page_id: string; pages: CanvasPage[]; project: Project }>(`/api/pages/${pageId}`, json('DELETE')),
+  setActivePage: (pid: string, pageId: string) => req(`/api/projects/${pid}/active-page`, json('PUT', { page_id: pageId })),
+  getPageItems: (pid: string, pageId: string) => req<{ items: CanvasItem[] }>(`/api/projects/${pid}/pages/${pageId}/items`),
+  updateItem: (id: string, fields: Partial<CanvasItem>) => req<CanvasItem>(`/api/items/${id}`, json('PATCH', fields)),
   deleteItem: (id: string) => req(`/api/items/${id}`, json('DELETE')),
   duplicateItem: (id: string) => req<CanvasItem>(`/api/items/${id}/duplicate`, json('POST')),
-  restoreItem: (pid: string, item: CanvasItem) =>
-    req<CanvasItem>(`/api/projects/${pid}/items`, json('POST', item)),
-  uploadFiles: async (pid: string, files: File[]) => {
-    const form = new FormData()
-    files.forEach((f) => form.append('file', f, f.name))
-    const resp = await fetch(`/api/projects/${pid}/upload`, { method: 'POST', body: form })
-    const data = await resp.json()
-    if (!resp.ok) throw new Error(data.error || '上传失败')
-    return data as { items: CanvasItem[] }
-  },
-  uploadUrl: (pid: string, url: string) =>
-    req<{ item: CanvasItem }>(`/api/projects/${pid}/upload_url`, json('POST', { url })),
-  generate: (pid: string, settings: GenerateSettings & { x?: number; y?: number }) =>
+  restoreItem: (pid: string, item: CanvasItem) => req<CanvasItem>(`/api/projects/${pid}/items`, json('POST', item)),
+  uploadFiles: async (pid: string, files: File[], pageId?: string) =>
+    uploadRequest(pid, 'upload', files, pageId) as Promise<{ items: CanvasItem[] }>,
+  uploadUrl: (pid: string, url: string, pageId?: string) =>
+    req<{ item: CanvasItem }>(`/api/projects/${pid}/upload_url`, json('POST', { url, page_id: pageId })),
+  getReferences: (pid: string, params = '') => req<{ references: ProjectReference[] }>(`/api/projects/${pid}/references${params}`),
+  uploadReferences: async (pid: string, files: File[]) =>
+    uploadRequest(pid, 'references/upload', files) as Promise<{ references: ProjectReference[] }>,
+  addReferenceUrl: (pid: string, url: string) =>
+    req<{ reference: ProjectReference }>(`/api/projects/${pid}/references/url`, json('POST', { url })),
+  updateReference: (id: string, note: string) => req<ProjectReference>(`/api/references/${id}`, json('PATCH', { note })),
+  deleteReference: (id: string) => req(`/api/references/${id}`, json('DELETE')),
+  placeReference: (id: string, pageId: string) => req<CanvasItem>(`/api/references/${id}/place`, json('POST', { page_id: pageId })),
+  generate: (pid: string, settings: GenerateSettings & { x?: number; y?: number; page_id?: string }) =>
     req<{ job_id: string; item_ids: string[] }>(`/api/projects/${pid}/generate`, json('POST', settings)),
   retryItem: (id: string) => req(`/api/items/${id}/retry`, json('POST')),
   editItem: (id: string, body: { tool: string; instruction?: string; ratio?: string; quality?: string }) =>
     req<{ job_id: string; item_id: string }>(`/api/items/${id}/edit`, json('POST', body)),
   transformItem: (id: string, body: { op: string; x?: number; y?: number; w?: number; h?: number }) =>
     req<CanvasItem>(`/api/items/${id}/transform`, json('POST', body)),
-  sendMessage: (pid: string, text: string, refAssetIds: string[]) =>
-    req(`/api/projects/${pid}/messages`, json('POST', { text, ref_asset_ids: refAssetIds })),
+  sendMessage: (pid: string, text: string, refAssetIds: string[], pageId?: string) =>
+    req(`/api/projects/${pid}/messages`, json('POST', { text, ref_asset_ids: refAssetIds, page_id: pageId })),
+  retryAgent: (pid: string, pageId?: string) =>
+    req(`/api/projects/${pid}/retry`, json('POST', { page_id: pageId })),
   answerQuestions: (pid: string, messageId: string, answers: { question: string; answer: string }[], skipped = false) =>
     req(`/api/projects/${pid}/answer`, json('POST', { message_id: messageId, answers, skipped })),
-  acceptSample: (pid: string, messageId: string) =>
-    req(`/api/projects/${pid}/sample`, json('POST', { message_id: messageId })),
+  acceptSample: (pid: string, messageId: string) => req(`/api/projects/${pid}/sample`, json('POST', { message_id: messageId })),
   stopAgent: (pid: string) => req(`/api/projects/${pid}/stop`, json('POST')),
 }

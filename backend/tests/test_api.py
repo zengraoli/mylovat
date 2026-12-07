@@ -29,6 +29,21 @@ def test_project_crud(client):
     assert client.get("/api/projects").get_json() == []
 
 
+def test_project_list_uses_first_ready_canvas_image(client, project):
+    pid = project["id"]
+    listed = client.get("/api/projects").get_json()[0]
+    assert listed["thumbnail_url"] is None
+
+    first = upload(client, pid, w=40, h=40)
+    second = upload(client, pid, w=80, h=80)
+    listed = client.get("/api/projects").get_json()[0]
+    assert listed["thumbnail_url"] == first["asset"]["url"]
+
+    client.delete(f"/api/items/{first['id']}")
+    listed = client.get("/api/projects").get_json()[0]
+    assert listed["thumbnail_url"] == second["asset"]["url"]
+
+
 def test_upload_and_item_ops(client, project):
     pid = project["id"]
     item = upload(client, pid)

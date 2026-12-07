@@ -6,7 +6,7 @@ export default function Logo({ size = 26 }: { size?: number }) {
           <path d="M3 15 L8 7 L12 12 L17 4" stroke="#17210F" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
-      <span className="text-lg font-bold tracking-widest">NOVA</span>
+      <span className="text-lg font-bold tracking-wide">mylovart</span>
     </div>
   )
 }
