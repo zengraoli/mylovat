@@ -69,7 +69,7 @@ class OpenAIClient:
     def close(self):
         self._client.close()
 
-    def _request(self, method, path, *, json_body=None, data=None, files=None, stream=False):
+    def _request(self, method, path, *, json_body=None, data=None, files=None, stream=False, allow_retries=True):
         if not self.api_key:
             raise InvalidKey("还没有配置 OpenAI 密钥，请在 .env 里填 OPENAI_API_KEY", kind="auth")
         url = f"{self.base_url}{path}"
@@ -83,7 +83,7 @@ class OpenAIClient:
                 resp = self._client.request(method, url, json=json_body, data=data, files=files)
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 last_error = OpenAIError("连接 OpenAI 失败，请检查代理（OPENAI_PROXY_URL）是否可用", kind="connect")
-                if connect_attempts < CONNECT_RETRIES:
+                if allow_retries and connect_attempts < CONNECT_RETRIES:
                     connect_attempts += 1
                     time.sleep(0.5 * connect_attempts)
                     continue
@@ -106,7 +106,7 @@ class OpenAIClient:
                 raise InvalidKey(_user_message(401, body), status=401, kind="auth")
             if resp.status_code == 429 or resp.status_code >= 500:
                 last_error = OpenAIError(_user_message(resp.status_code, body), status=resp.status_code, code=code)
-                if status_attempts < STATUS_RETRIES:
+                if allow_retries and status_attempts < STATUS_RETRIES:
                     status_attempts += 1
                     time.sleep(1.0)
                     continue
@@ -132,8 +132,8 @@ class OpenAIClient:
             body["background"] = background
         return self._request("POST", "/v1/images/generations", json_body=body).json()
 
-    def edit_images(self, prompt, image_paths, size, quality, n=1, background="opaque", output_format=None):
-        """改图。显式传 size 和 background，不用 mask。"""
+    def edit_images(self, prompt, image_paths, size, quality, n=1, background="opaque", output_format=None, mask_path=None):
+        """改图；传入 mask_path 时只提交单张源图和选区，且禁止自动重试。"""
         data = {
             "model": self.image_model,
             "prompt": prompt,
@@ -144,18 +144,30 @@ class OpenAIClient:
         }
         if output_format:
             data["output_format"] = output_format
-        if len(image_paths) == 1:
-            files = {"image": ("image.png", open(image_paths[0], "rb"), "image/png")}
-        else:
-            files = [("image[]", (f"image{i}.png", open(p, "rb"), "image/png")) for i, p in enumerate(image_paths)]
+        handles = []
         try:
-            return self._request("POST", "/v1/images/edits", data=data, files=files).json()
-        finally:
-            if isinstance(files, dict):
-                files["image"][1].close()
+            if len(image_paths) == 1:
+                handle = open(image_paths[0], "rb")
+                handles.append(handle)
+                files = {"image": ("image.png", handle, "image/png")}
             else:
-                for _, (_, fh, _) in files:
-                    fh.close()
+                files = []
+                for i, path in enumerate(image_paths):
+                    handle = open(path, "rb")
+                    handles.append(handle)
+                    files.append(("image[]", (f"image{i}.png", handle, "image/png")))
+            if mask_path:
+                if len(image_paths) != 1 or n != 1:
+                    raise ValueError("选区消除只支持一张源图和一个结果")
+                handle = open(mask_path, "rb")
+                handles.append(handle)
+                files["mask"] = ("mask.png", handle, "image/png")
+            return self._request(
+                "POST", "/v1/images/edits", data=data, files=files, allow_retries=not mask_path,
+            ).json()
+        finally:
+            for handle in handles:
+                handle.close()
 
     def responses_stream(self, input_items, tools=None):
         """Responses API 流式请求，返回 context manager。"""

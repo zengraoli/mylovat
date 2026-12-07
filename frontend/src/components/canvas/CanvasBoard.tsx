@@ -6,10 +6,16 @@ import { api } from '@/api'
 import { useStore, type Draft } from '@/store'
 import type { CanvasItem, CanvasView } from '@/types'
 import { middlePanView, wheelView } from '@/lib/canvasGestures'
+import { expandSelectionForGroups, idsInMarquee, isEditableTarget, itemsInSelectionOrder, normalizeMarquee, type Point } from '@/lib/canvasSelection'
+import { DEFAULT_ADJUST, type AdjustSettings } from '@/lib/imageAdjust'
+import { alignItems, distributeItems, selectionBounds, tidyItems, type Alignment, type Distribution, type PositionChange } from '@/lib/canvasLayout'
+import { ungroupSelectedItems } from '@/lib/ungroup'
 import { useImage } from './useImage'
 import GeneratingNode from './GeneratingNode'
+import EraseEditor from './EraseEditor'
 import GeneratePanel from './GeneratePanel'
 import SelectionTools, { type EditMode } from './SelectionTools'
+import MultiSelectionTools from './MultiSelectionTools'
 import CenteredFloatingPanel from './CenteredFloatingPanel'
 import ImageInfoCard from './ImageInfoCard'
 
@@ -39,23 +45,45 @@ function ImageNode({
   item,
   selected,
   draggable,
+  adjust,
   nodeRef,
   onClick,
   onDragStart,
+  onDragMove,
   onDragEnd,
 }: {
   item: CanvasItem
   selected: boolean
   draggable: boolean
+  adjust?: AdjustSettings | null
   nodeRef: (node: Konva.Image | null) => void
   onClick: (e: Konva.KonvaEventObject<MouseEvent>) => void
-  onDragStart: () => void
+  onDragStart: (e: Konva.KonvaEventObject<DragEvent>) => void
+  onDragMove: (e: Konva.KonvaEventObject<DragEvent>) => void
   onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => void
 }) {
   const image = useImage(item.asset ? item.asset.url : null)
+  const innerRef = useRef<Konva.Image | null>(null)
+  useEffect(() => {
+    const node = innerRef.current
+    if (!node || !image) return
+    if (!adjust) {
+      node.clearCache()
+      node.filters([])
+      return
+    }
+    node.cache()
+    node.filters([Konva.Filters.Brightness, Konva.Filters.Contrast, Konva.Filters.HSL])
+    node.brightness(adjust.brightness)
+    node.contrast(100 * Math.sqrt(adjust.contrast) - 100)
+    node.saturation(Math.log2(adjust.saturation))
+  }, [image, adjust])
   return (
     <KImage
-      ref={nodeRef}
+      ref={(node) => {
+        innerRef.current = node
+        nodeRef(node)
+      }}
       id={item.id}
       image={image || undefined}
       x={item.x}
@@ -66,6 +94,7 @@ function ImageNode({
       onClick={onClick}
       onTap={onClick as any}
       onDragStart={onDragStart}
+      onDragMove={onDragMove}
       onDragEnd={onDragEnd}
       shadowColor="black"
       shadowBlur={selected ? 0 : 16}
@@ -94,12 +123,15 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
   const [size, setSize] = useState({ w: 800, h: 600 })
   const [mode, setMode] = useState<EditMode>(null)
   const [busy, setBusy] = useState(false)
+  const [adjust, setAdjust] = useState<AdjustSettings>(DEFAULT_ADJUST)
   const [infoId, setInfoId] = useState<string | null>(null)
   const [pickRef, setPickRef] = useState(false)
   const [crop, setCrop] = useState<{ itemId: string; x: number; y: number; w: number; h: number } | null>(null)
+  const [marquee, setMarquee] = useState<{ start: Point; current: Point; shift: boolean } | null>(null)
 
   const containerRef = useRef<HTMLDivElement>(null)
   const nodeRefs = useRef(new Map<string, Konva.Image>())
+  const selectionRefs = useRef(new Map<string, Konva.Rect>())
   const trRef = useRef<Konva.Transformer>(null)
   const cropTrRef = useRef<Konva.Transformer>(null)
   const cropRectRef = useRef<Konva.Rect>(null)
@@ -109,6 +141,8 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
   const fileRef = useRef<HTMLInputElement>(null)
   const middlePan = useRef<{ pointer: { x: number; y: number }; view: CanvasView } | null>(null)
   const suppressClick = useRef(false)
+  const marqueeRef = useRef(marquee)
+  marqueeRef.current = marquee
 
   const setView = useCallback((update: CanvasView | ((current: CanvasView) => CanvasView)) => {
     setPageView(pageId, update)
@@ -174,6 +208,11 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
 
   useEffect(() => {
     fittedRef.current = false
+    setMode(null)
+    setAdjust(DEFAULT_ADJUST)
+    setInfoId(null)
+    marqueeRef.current = null
+    setMarquee(null)
   }, [pageId])
 
   useEffect(() => {
@@ -197,14 +236,14 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     }
   }, [items, size])
 
-  const selected = items.filter((i) => selectedIds.includes(i.id) && i.status === 'ready')
+  const selected = itemsInSelectionOrder(items, selectedIds)
   const single = selected.length === 1 ? selected[0] : null
   const infoItem = items.find((i) => i.id === infoId) || null
 
   useEffect(() => {
     if (trRef.current) {
       const nodes = selectedIds.map((id) => nodeRefs.current.get(id)).filter(Boolean) as Konva.Node[]
-      trRef.current.nodes(mode === 'crop' ? [] : nodes)
+      trRef.current.nodes(mode ? [] : nodes)
     }
   }, [selectedIds, items, mode])
 
@@ -222,6 +261,11 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     }
   }, [mode, single?.id])
 
+  const focusCanvas = (checkActive = false) => {
+    if (checkActive && isEditableTarget(document.activeElement)) return
+    containerRef.current?.focus({ preventScroll: true })
+  }
+
   const w2s = (x: number, y: number) => ({ x: x * view.scale + view.x, y: y * view.scale + view.y })
   const toolbarFontSize = Math.min(16, Math.max(13, Math.round(14 * Math.sqrt(view.scale))))
   const infoFontSize = Math.min(15, Math.max(12, Math.round(13 * Math.sqrt(view.scale))))
@@ -233,16 +277,44 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
   }
 
   const onStageMouseDown = (e: Konva.KonvaEventObject<MouseEvent>) => {
-    if (e.evt.button !== 1) return
-    e.evt.preventDefault()
-    e.cancelBubble = true
-    suppressClick.current = true
-    middlePan.current = {
-      pointer: { x: e.evt.clientX, y: e.evt.clientY },
-      view: { ...view },
+    if (e.evt.button === 1) {
+      e.evt.preventDefault()
+      e.cancelBubble = true
+      suppressClick.current = true
+      middlePan.current = {
+        pointer: { x: e.evt.clientX, y: e.evt.clientY },
+        view: { ...view },
+      }
+      setIsMiddlePanning(true)
+      return
     }
-    setIsMiddlePanning(true)
+    if (e.evt.button !== 0 || tool !== 'select' || mode || draft || isMiddlePanning || e.target !== e.target.getStage()) return
+    const pointer = e.target.getStage()?.getPointerPosition()
+    if (!pointer) return
+    const start = { x: (pointer.x - view.x) / view.scale, y: (pointer.y - view.y) / view.scale }
+    marqueeRef.current = { start, current: start, shift: e.evt.shiftKey }
+    setMarquee(marqueeRef.current)
   }
+
+  const onStageMouseMove = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    const current = marqueeRef.current
+    if (!current) return
+    const pointer = e.target.getStage()?.getPointerPosition()
+    if (!pointer) return
+    const next = { start: current.start, shift: current.shift, current: { x: (pointer.x - view.x) / view.scale, y: (pointer.y - view.y) / view.scale } }
+    marqueeRef.current = next
+    setMarquee(next)
+  }
+
+  const reloadPage = useCallback(async () => {
+    const result = await api.getPageItems(projectId, pageId)
+    useStore.getState().setItems(pageId, result.items)
+  }, [projectId, pageId])
+
+  const reportFailure = useCallback(async (error: any) => {
+    toast(error?.message || '操作失败，请重试')
+    try { await reloadPage() } catch { /* 保留当前画布并显示原始错误 */ }
+  }, [reloadPage, toast])
 
   const snapshotSelected = () => {
     dragSnapshot.current = new Map(
@@ -250,23 +322,71 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     )
   }
 
-  const onImageDragEnd = (e: Konva.KonvaEventObject<DragEvent>, item: CanvasItem) => {
-    const node = e.target
-    const dx = node.x() - item.x
-    const dy = node.y() - item.y
-    const moving = selectedIds.includes(item.id) ? items.filter((i) => selectedIds.includes(i.id)) : [item]
-    const changes = moving.map((i) => {
-      const before = dragSnapshot.current.get(i.id) || { x: i.x, y: i.y, width: i.width, height: i.height }
-      const after = { ...i, x: before.x + dx, y: before.y + dy }
-      useStore.getState().upsertItem(after)
-      api.updateItem(i.id, { x: after.x, y: after.y }).catch((err) => toast(err.message))
-      return { id: i.id, before: { ...i, ...before }, after }
-    })
-    if (dx || dy) record('移动图片', changes)
+  const onImageDragStart = (_e: Konva.KonvaEventObject<DragEvent>, item: CanvasItem) => {
+    const ids = item.group_id
+      ? expandSelectionForGroups(items, [item.id])
+      : selectedIds.includes(item.id) ? expandSelectionForGroups(items, selectedIds) : [item.id]
+    setSelection(ids, pageId)
+    dragSnapshot.current = new Map(
+      items.filter((candidate) => ids.includes(candidate.id) && candidate.status === 'ready')
+        .map((candidate) => [candidate.id, { x: candidate.x, y: candidate.y, width: candidate.width, height: candidate.height }]),
+    )
   }
 
-  const onTransformEnd = () => {
-    const changes: any[] = []
+  const onImageDragMove = (e: Konva.KonvaEventObject<DragEvent>, item: CanvasItem) => {
+    const start = dragSnapshot.current.get(item.id)
+    if (!start) return
+    const dx = e.target.x() - start.x
+    const dy = e.target.y() - start.y
+    for (const [id, snapshot] of dragSnapshot.current) {
+      if (id !== item.id) {
+        const node = nodeRefs.current.get(id)
+        if (node) node.position({ x: snapshot.x + dx, y: snapshot.y + dy })
+      }
+      const outline = selectionRefs.current.get(id)
+      if (outline) outline.position({ x: snapshot.x + dx - 3, y: snapshot.y + dy - 3 })
+    }
+  }
+
+  const applyPositions = useCallback(async (label: string, positions: PositionChange[], snapshots = items) => {
+    const beforeById = new Map(snapshots.map((item) => [item.id, item]))
+    const changes = positions.flatMap((position) => {
+      const item = items.find((candidate) => candidate.id === position.id)
+      const before = beforeById.get(position.id) || item
+      if (!item || !before || (before.x === position.x && before.y === position.y)) return []
+      const after = { ...item, x: position.x, y: position.y }
+      return [{ id: item.id, before, after }]
+    })
+    if (!changes.length) return
+    changes.forEach((change) => useStore.getState().upsertItem(change.after!))
+    setBusy(true)
+    try {
+      const result = await api.batchUpdateItems(pageId, changes.map((change) => ({ id: change.id, x: change.after!.x, y: change.after!.y })))
+      useStore.getState().setItems(pageId, result.items)
+      record(label, changes)
+    } catch (error) {
+      await reportFailure(error)
+    } finally {
+      setBusy(false)
+    }
+  }, [items, pageId, record, reportFailure])
+
+  const onImageDragEnd = async (e: Konva.KonvaEventObject<DragEvent>, item: CanvasItem) => {
+    const start = dragSnapshot.current.get(item.id)
+    if (!start) return
+    const dx = e.target.x() - start.x
+    const dy = e.target.y() - start.y
+    const beforeItems = items.map((candidate) => {
+      const snapshot = dragSnapshot.current.get(candidate.id)
+      return snapshot ? { ...candidate, ...snapshot } : candidate
+    })
+    const positions = [...dragSnapshot.current].map(([id, snapshot]) => ({ id, x: snapshot.x + dx, y: snapshot.y + dy }))
+    await applyPositions('移动图片', positions, beforeItems)
+    dragSnapshot.current.clear()
+  }
+
+  const onTransformEnd = async () => {
+    const changes: { id: string; before: CanvasItem; after: CanvasItem }[] = []
     for (const id of selectedIds) {
       const node = nodeRefs.current.get(id)
       const item = items.find((i) => i.id === id)
@@ -284,39 +404,131 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
       node.width(after.width)
       node.height(after.height)
       useStore.getState().upsertItem(after)
-      api.updateItem(id, { x: after.x, y: after.y, width: after.width, height: after.height }).catch((err) => toast(err.message))
-      changes.push({ id, before: { ...item, x: before.x, y: before.y, width: before.width, height: before.height }, after })
+      changes.push({ id, before: { ...item, ...before }, after })
     }
-    if (changes.length) record('缩放图片', changes)
+    if (!changes.length) return
+    setBusy(true)
+    try {
+      const result = await api.batchUpdateItems(pageId, changes.map(({ id, after }) => ({ id, x: after.x, y: after.y, width: after.width, height: after.height })))
+      useStore.getState().setItems(pageId, result.items)
+      record('缩放图片', changes)
+    } catch (error) {
+      await reportFailure(error)
+    } finally {
+      setBusy(false)
+    }
   }
 
-  const deleteSelected = () => {
-    const targets = items.filter((i) => selectedIds.includes(i.id))
-    if (!targets.length) return
-    record('删除图片', targets.map((i) => ({ id: i.id, before: i, after: null })))
-    targets.forEach((i) => {
-      useStore.getState().removeItem(i.id)
-      api.deleteItem(i.id).catch((err) => toast(err.message))
-    })
-    setSelection([])
+  const deleteSelected = async () => {
+    const targets = items.filter((i) => selectedIds.includes(i.id) && i.status === 'ready')
+    if (!targets.length || busy) return
+    targets.forEach((item) => useStore.getState().removeItem(item.id, pageId))
+    setSelection([], pageId)
+    setBusy(true)
+    try {
+      await api.deleteItems(pageId, targets.map((item) => item.id))
+      record('删除图片', targets.map((item) => ({ id: item.id, before: item, after: null })))
+    } catch (error) {
+      await reportFailure(error)
+    } finally {
+      setBusy(false)
+    }
   }
 
   const duplicateSelected = async () => {
     const targets = items.filter((i) => selectedIds.includes(i.id) && i.status === 'ready')
-    for (const i of targets) {
-      try {
-        const copy = await api.duplicateItem(i.id)
-        record('复制图片', [{ id: copy.id, before: null, after: copy }])
-      } catch (err: any) {
-        toast(err.message)
-      }
+    if (!targets.length || busy) return
+    setBusy(true)
+    try {
+      const result = await api.duplicateItems(pageId, targets.map((item) => item.id))
+      result.items.forEach((copy) => useStore.getState().upsertItem(copy))
+      record('复制图片', result.items.map((copy) => ({ id: copy.id, before: null, after: copy })))
+      setSelection(result.items.map((copy) => copy.id), pageId)
+    } catch (error) {
+      await reportFailure(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const createSelectedGroup = async () => {
+    if (selected.length < 2 || busy) return
+    setBusy(true)
+    try {
+      const result = await api.createGroup(pageId, selected.map((item) => item.id))
+      const beforeById = new Map(selected.map((item) => [item.id, item]))
+      useStore.getState().setItems(pageId, result.items)
+      const changes = selected.flatMap((item) => {
+        const after = result.items.find((candidate) => candidate.id === item.id)
+        return after ? [{ id: item.id, before: beforeById.get(item.id)!, after }] : []
+      })
+      record('创建编组', changes)
+    } catch (error) {
+      await reportFailure(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const ungroupSelected = async () => {
+    const groupId = selected[0]?.group_id
+    if (!groupId || busy) return
+    setBusy(true)
+    try {
+      await ungroupSelectedItems(pageId, selected)
+    } catch (error) {
+      await reportFailure(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const mergeSelected = async () => {
+    if (selected.length < 2 || busy) return
+    const targets = [...selected]
+    setBusy(true)
+    try {
+      const result = await api.mergeItems(pageId, targets.map((item) => item.id))
+      targets.forEach((item) => useStore.getState().removeItem(item.id, pageId))
+      useStore.getState().upsertItem(result.item)
+      record('合并图层', [
+        ...targets.map((item) => ({ id: item.id, before: item, after: null })),
+        { id: result.item.id, before: null, after: result.item },
+      ])
+      setSelection([result.item.id], pageId)
+      setMode(null)
+    } catch (error) {
+      await reportFailure(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const downloadSelected = async () => {
+    if (!selected.length || busy) return
+    setBusy(true)
+    try {
+      const blob = await api.downloadSelection(pageId, selected.map((item) => item.id))
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = 'mylovart-selection.zip'
+      anchor.click()
+      URL.revokeObjectURL(url)
+    } catch (error) {
+      await reportFailure(error)
+    } finally {
+      setBusy(false)
     }
   }
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     const target = e.target as HTMLElement
-    if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return
-    if (e.key === 'Delete' || e.key === 'Backspace') {
+    if (isEditableTarget(target)) return
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+      e.preventDefault()
+      setSelection(items.filter((item) => item.status === 'ready' && item.asset).map((item) => item.id), pageId)
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault()
       deleteSelected()
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
@@ -329,8 +541,9 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
       e.preventDefault()
       redo(pageId)
     } else if (e.key === 'Escape') {
-      setSelection([])
-      setMode(null)
+      setMarquee(null)
+      setSelection([], pageId)
+      changeMode(null)
       setDraft(null)
       setTool('select')
       setPickRef(false)
@@ -341,6 +554,40 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     const [w, h] = RATIO_SIZES[ratio] || RATIO_SIZES['1:1']
     setDraft({ x: wx - w / 2, y: wy - h / 2, width: w, height: h, page_id: pageId, prompt: '', ratio, quality: 'auto', n: 1, reference_asset_ids: [] })
   }
+
+  const finishMarquee = useCallback(() => {
+    const current = marqueeRef.current
+    if (!current) return
+    const rect = normalizeMarquee(current.start, current.current)
+    marqueeRef.current = null
+    setMarquee(null)
+    if (rect.width < 1 && rect.height < 1) return
+    const picked = idsInMarquee(items, rect)
+    const previous = useStore.getState().selectedByPage[pageId] || []
+    setSelection(expandSelectionForGroups(items, current.shift ? Array.from(new Set([...previous, ...picked])) : picked), pageId)
+    suppressClick.current = true
+    setTimeout(() => { suppressClick.current = false }, 0)
+  }, [items, pageId, setSelection])
+
+  useEffect(() => {
+    const onUp = () => finishMarquee()
+    const cancel = () => {
+      marqueeRef.current = null
+      setMarquee(null)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') cancel()
+    }
+    window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', cancel)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', cancel)
+      window.removeEventListener('keydown', onKey)
+      cancel()
+    }
+  }, [finishMarquee])
 
   const onStageClick = (e: Konva.KonvaEventObject<MouseEvent>) => {
     if (suppressClick.current) {
@@ -354,7 +601,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
       placeDraft((p.x - view.x) / view.scale, (p.y - view.y) / view.scale)
       setTool('select')
     } else {
-      setSelection([])
+      setSelection([], pageId)
       setMode(null)
       setInfoId(null)
     }
@@ -371,10 +618,13 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
       return
     }
     if (item.status !== 'ready') return
+    const itemSelection = expandSelectionForGroups(items, [item.id])
     if (e.evt.shiftKey) {
-      setSelection(selectedIds.includes(item.id) ? selectedIds.filter((id) => id !== item.id) : [...selectedIds, item.id])
+      const remove = itemSelection.every((id) => selectedIds.includes(id))
+      const next = remove ? selectedIds.filter((id) => !itemSelection.includes(id)) : Array.from(new Set([...selectedIds, ...itemSelection]))
+      setSelection(next, pageId)
     } else {
-      setSelection([item.id])
+      setSelection(itemSelection, pageId)
     }
     setMode(null)
     setInfoId(null)
@@ -397,7 +647,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
       n: Math.min(4, params.n || 1),
       reference_asset_ids: [],
     })
-    setSelection([])
+    setSelection([], pageId)
   }
 
   const applyCrop = () => {
@@ -416,9 +666,16 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
       .catch((err) => toast(err.message))
   }
 
+  const changeMode = (next: EditMode) => {
+    setMode(next)
+    setAdjust(DEFAULT_ADJUST)
+  }
+
   const draftScreen = draft ? w2s(draft.x, draft.y) : null
   const singleScreen = single ? w2s(single.x, single.y) : null
   const failedItems = items.filter((i) => i.status === 'failed')
+  const multiBounds = selected.length > 1 ? selectionBounds(selected) : null
+  const multiScreen = multiBounds ? w2s(multiBounds.x, multiBounds.y) : null
 
   return (
     <div
@@ -426,6 +683,8 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
       className="relative h-full w-full overflow-hidden bg-background outline-none"
       tabIndex={0}
       onKeyDown={onKeyDown}
+      onMouseEnter={() => focusCanvas(true)}
+      onMouseDown={(event) => { if (!isEditableTarget(event.target)) focusCanvas() }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault()
@@ -445,6 +704,8 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
         }}
         onWheel={onWheel}
         onMouseDown={onStageMouseDown}
+        onMouseMove={onStageMouseMove}
+        onMouseUp={finishMarquee}
         onClick={onStageClick}
         style={{ cursor: isMiddlePanning ? 'grabbing' : tool === 'pan' ? 'grab' : tool === 'generate' ? 'crosshair' : 'default' }}
       >
@@ -455,13 +716,15 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
                 key={item.id}
                 item={item}
                 selected={selectedIds.includes(item.id)}
-                draggable={tool === 'select' && !isMiddlePanning}
+                adjust={mode === 'adjust' && single?.id === item.id ? adjust : null}
+                draggable={tool === 'select' && !isMiddlePanning && !mode && !draft && !busy}
                 nodeRef={(node) => {
                   if (node) nodeRefs.current.set(item.id, node)
                   else nodeRefs.current.delete(item.id)
                 }}
                 onClick={(e) => onImageClick(e, item)}
-                onDragStart={snapshotSelected}
+                onDragStart={(e) => onImageDragStart(e, item)}
+                onDragMove={(e) => onImageDragMove(e, item)}
                 onDragEnd={(e) => onImageDragEnd(e, item)}
               />
             ) : item.status === 'generating' ? (
@@ -473,9 +736,24 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
               </Group>
             ),
           )}
+          {mode === 'adjust' && single && adjust.temperature !== 0 && (
+            <Rect
+              x={single.x}
+              y={single.y}
+              width={single.width}
+              height={single.height}
+              fill={adjust.temperature > 0 ? '#FF8A4C' : '#5A9CFF'}
+              opacity={Math.abs(adjust.temperature) / 500}
+              listening={false}
+            />
+          )}
           {selected.map((item) => (
             <Rect
               key={`sel-${item.id}`}
+              ref={(node) => {
+                if (node) selectionRefs.current.set(item.id, node)
+                else selectionRefs.current.delete(item.id)
+              }}
               x={item.x - 3}
               y={item.y - 3}
               width={item.width + 6}
@@ -486,6 +764,16 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
             />
           ))}
           <Transformer ref={trRef} rotateEnabled={false} flipEnabled={false} onTransformStart={snapshotSelected} onTransformEnd={onTransformEnd} />
+          {marquee && (
+            <Rect
+              {...normalizeMarquee(marquee.start, marquee.current)}
+              fill="rgba(195,245,132,0.10)"
+              stroke="#C3F584"
+              strokeWidth={1 / Math.max(view.scale, 0.05)}
+              dash={[6 / Math.max(view.scale, 0.05), 4 / Math.max(view.scale, 0.05)]}
+              listening={false}
+            />
+          )}
           {draft && (
             <Group x={draft.x} y={draft.y}>
               <Rect width={draft.width} height={draft.height} fill="#171C22" cornerRadius={8} stroke="#C3F584" strokeWidth={2} dash={[8, 6]} />
@@ -524,6 +812,19 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
         </Layer>
       </Stage>
 
+      {mode === 'erase' && single && singleScreen && (
+        <EraseEditor
+          item={single}
+          left={singleScreen.x}
+          top={singleScreen.y}
+          displayWidth={single.width * view.scale}
+          displayHeight={single.height * view.scale}
+          containerWidth={size.w}
+          onClose={() => changeMode(null)}
+          onToast={toast}
+        />
+      )}
+
       {items.length === 0 && !draft && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 text-muted-foreground">
           <Sparkles className="size-8 text-primary" />
@@ -532,7 +833,28 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
         </div>
       )}
 
-      {single && singleScreen && !infoItem && (
+      {selected.length > 1 && multiBounds && multiScreen && !infoItem && (
+        <CenteredFloatingPanel
+          anchorX={multiScreen.x + multiBounds.width * view.scale / 2}
+          top={Math.max(8, multiScreen.y - 48)}
+          containerWidth={size.w}
+        >
+          <MultiSelectionTools
+            items={selected}
+            fontSize={toolbarFontSize}
+            busy={busy}
+            onTidy={() => applyPositions('自动整理', tidyItems(selected))}
+            onGroup={createSelectedGroup}
+            onUngroup={ungroupSelected}
+            onMerge={mergeSelected}
+            onAlign={(alignment: Alignment) => applyPositions('对齐图片', alignItems(selected, alignment))}
+            onDistribute={(distribution: Distribution) => applyPositions('分布图片', distributeItems(selected, distribution))}
+            onDownload={downloadSelected}
+          />
+        </CenteredFloatingPanel>
+      )}
+
+      {single && singleScreen && !infoItem && mode !== 'erase' && (
         <CenteredFloatingPanel
           anchorX={singleScreen.x + single.width * view.scale / 2}
           top={Math.max(8, singleScreen.y - 44 - (mode ? 8 : 0))}
@@ -542,7 +864,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
             item={single}
             fontSize={toolbarFontSize}
             mode={mode}
-            onMode={setMode}
+            onMode={changeMode}
             onSame={() => onSameStyle(single)}
             onToast={toast}
             cropRect={crop ? { x: crop.x * (single.asset!.width / single.width), y: crop.y * (single.asset!.height / single.height), w: crop.w * (single.asset!.width / single.width), h: crop.h * (single.asset!.height / single.height) } : { x: 0, y: 0, w: 0, h: 0 }}
@@ -555,11 +877,13 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
             onCropApply={applyCrop}
             busy={busy}
             setBusy={setBusy}
+            adjust={adjust}
+            onAdjust={setAdjust}
           />
         </CenteredFloatingPanel>
       )}
 
-      {single && singleScreen && (
+      {single && singleScreen && mode !== 'erase' && (
         <button
           className="absolute z-10 cursor-pointer rounded border border-border bg-popover px-2 py-1 text-muted-foreground shadow"
           style={{ left: singleScreen.x, top: singleScreen.y + single.height * view.scale + 8, fontSize: infoFontSize }}
@@ -691,11 +1015,6 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
 
       {tool === 'generate' && !draft && (
         <div className="absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded bg-accent px-3 py-1.5 text-sm text-primary">在画布上点击，放置出图占位框</div>
-      )}
-      {selected.length > 1 && (
-        <div className="absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded bg-panel2 px-3 py-1.5 text-sm text-muted-foreground">
-          已选 {selected.length} 张 · Delete 删除 · Ctrl+D 复制
-        </div>
       )}
       <div className="absolute bottom-4 right-4 z-10 flex items-center gap-1 text-sm text-dim">
         <ImagePlus className="size-3.5" /> {items.filter((i) => i.status === 'ready').length} 张图片

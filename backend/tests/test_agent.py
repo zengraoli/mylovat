@@ -10,6 +10,15 @@ def test_accessory_questions_depend_on_material_ambiguity():
     assert "直接执行并说明假设" in SYSTEM_PROMPT
 
 
+def test_generation_requires_grounded_view_before_summary():
+    assert "必须先对结果里的每个新 item_id 调用 view_image" in SYSTEM_PROMPT
+    assert "提示词只是生成目标，不是生成结果" in SYSTEM_PROMPT
+    assert "图中没有看到剑" in SYSTEM_PROMPT
+    assert "禁止声称「剑清晰可见」" in SYSTEM_PROMPT
+    assert "不得自动追加 generate_image 或 edit_image" in SYSTEM_PROMPT
+    assert "生成完成后不需要再看图" not in SYSTEM_PROMPT
+
+
 def test_ask_user_removed_after_3_rounds():
     names = [t["name"] for t in available_tools(0)]
     assert "ask_user" in names

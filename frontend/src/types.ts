@@ -73,6 +73,7 @@ export interface CanvasItem {
   width: number
   height: number
   z: number
+  group_id: string | null
   status: ItemStatus
   error: string | null
   payload: {
@@ -85,10 +86,11 @@ export interface CanvasItem {
     estimated_seconds?: number
     moderation?: boolean
     origin?: 'direct' | 'agent'
-    tool?: 'quick' | 'expand' | 'remove_bg'
+    tool?: 'quick' | 'expand' | 'remove_bg' | 'erase'
     instruction?: string
     source_item_id?: string
     blur_asset_id?: string
+    mask_filename?: string
   }
   asset?: Asset
   created_at?: string

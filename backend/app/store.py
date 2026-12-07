@@ -18,6 +18,12 @@ def assets_dir() -> Path:
     return d
 
 
+def masks_dir() -> Path:
+    d = Config.DATA_DIR / "masks"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def asset_path(asset: dict) -> Path:
     return assets_dir() / asset["filename"]
 
@@ -83,6 +89,8 @@ def rename_project(pid, name):
 
 
 def delete_project(pid):
+    for item in db.query("SELECT payload FROM items WHERE project_id=?", (pid,)):
+        cleanup_item_mask(item)
     for a in db.query("SELECT filename FROM assets WHERE project_id=?", (pid,)):
         try:
             (assets_dir() / a["filename"]).unlink(missing_ok=True)
@@ -168,6 +176,8 @@ def delete_page(page_id):
     if active_page_id == page_id:
         active_page_id = next(p["id"] for p in pages if p["id"] != page_id)
     conn = db.get_db()
+    for item in db.query("SELECT payload FROM items WHERE page_id=?", (page_id,)):
+        cleanup_item_mask(item)
     with conn:
         conn.execute("DELETE FROM items WHERE page_id=?", (page_id,))
         conn.execute("DELETE FROM pages WHERE id=?", (page_id,))
@@ -305,6 +315,7 @@ def item_to_dict(it):
         "width": it["width"],
         "height": it["height"],
         "z": it["z"],
+        "group_id": it["group_id"],
         "status": it["status"],
         "error": it["error"],
         "payload": db.loads(it["payload"], {}),
@@ -341,7 +352,7 @@ def item_rects(pid, page_id=None):
     return db.query("SELECT x, y, width, height FROM items WHERE project_id=? AND page_id=?", (pid, page_id))
 
 
-def create_item(pid, x, y, width, height, asset_id=None, name="", status="ready", payload=None, z=None, item_id=None, page_id=None):
+def create_item(pid, x, y, width, height, asset_id=None, name="", status="ready", payload=None, z=None, item_id=None, page_id=None, group_id=None):
     page_id = _page_id(pid, page_id)
     iid = item_id or db.new_id()
     ts = db.now()
@@ -349,9 +360,9 @@ def create_item(pid, x, y, width, height, asset_id=None, name="", status="ready"
         row = db.query_one("SELECT COALESCE(MAX(z),0)+1 AS z FROM items WHERE project_id=? AND page_id=?", (pid, page_id))
         z = row["z"]
     db.execute(
-        "INSERT INTO items (id, project_id, page_id, asset_id, name, x, y, width, height, z, status, payload, created_at, updated_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (iid, pid, page_id, asset_id, name, x, y, width, height, z, status, db.dumps(payload) if payload else None, ts, ts),
+        "INSERT INTO items (id, project_id, page_id, asset_id, name, x, y, width, height, z, group_id, status, payload, created_at, updated_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (iid, pid, page_id, asset_id, name, x, y, width, height, z, group_id, status, db.dumps(payload) if payload else None, ts, ts),
     )
     touch_project(pid)
     item = get_item(iid)
@@ -363,7 +374,7 @@ def update_item(iid, publish=True, **fields):
     it = get_item(iid)
     if not it:
         return None
-    allowed = {"asset_id", "name", "x", "y", "width", "height", "z", "status", "error", "payload"}
+    allowed = {"asset_id", "name", "x", "y", "width", "height", "z", "group_id", "status", "error", "payload"}
     sets, args = [], []
     for k, v in fields.items():
         if k in allowed:
@@ -380,10 +391,20 @@ def update_item(iid, publish=True, **fields):
     return it
 
 
+def cleanup_item_mask(item):
+    payload = db.loads(item["payload"], {})
+    if payload.get("tool") != "erase":
+        return
+    filename = payload.get("mask_filename")
+    if isinstance(filename, str) and filename and Path(filename).name == filename:
+        (masks_dir() / filename).unlink(missing_ok=True)
+
+
 def delete_item(iid, publish=True):
     it = get_item(iid)
     if not it:
         return
+    cleanup_item_mask(it)
     db.execute("DELETE FROM items WHERE id=?", (iid,))
     touch_project(it["project_id"])
     if publish:

@@ -363,3 +363,43 @@ def test_agent_create_generation_keeps_multiple_refs_and_count(client, project, 
     assert payload["n"] == 2
     assert payload["reference_asset_ids"] == refs
     assert len(store.list_items(pid, page_id)) == 4
+
+
+def test_agent_views_new_image_and_does_not_claim_missing_sword(client, project, monkeypatch):
+    setup_fakes(monkeypatch)
+    pid = project["id"]
+    page_id = project["active_page_id"]
+    model_calls = []
+
+    class SwordOpenAI(FakeOpenAI):
+        def responses_stream(self, input_items, tools=None):
+            model_calls.append(1)
+            if len(model_calls) == 1:
+                return sse_response([fn_call("generate_image", {
+                    "prompt": "一名战士，手持一把清晰可见的长剑",
+                    "ratio": "1:1", "quality": "low", "n": 1,
+                    "reference_asset_ids": [], "name": "战士",
+                }, "generate-sword")])
+            if len(model_calls) == 2:
+                generation_output = next(
+                    item for item in agent.history(pid)
+                    if item.get("type") == "function_call_output" and item.get("call_id") == "generate-sword"
+                )
+                item_id = json.loads(generation_output["output"])["images"][0]["item_id"]
+                return sse_response([fn_call("view_image", {"item_id": item_id}, "view-sword")])
+            return sse_response([], text="实际画面中没有看到剑，因此不能说剑清晰可见；没有为补剑自动追加出图。")
+
+    monkeypatch.setattr(agent, "OpenAIClient", SwordOpenAI)
+    agent.record_user_message(pid, "生成一名持剑战士")
+    agent._run(pid, threading.Event(), page_id)
+
+    function_calls = [item for item in agent.history(pid) if item.get("type") == "function_call"]
+    assert [call["name"] for call in function_calls] == ["generate_image", "view_image"]
+    assert json.loads(function_calls[1]["arguments"])["item_id"]
+    view_output = next(item for item in agent.history(pid) if item.get("type") == "function_call_output" and item.get("call_id") == "view-sword")
+    assert any(part.get("type") == "input_image" for part in view_output["output"])
+    assert len(model_calls) == 3
+    assert db.query_one("SELECT COUNT(*) AS n FROM jobs WHERE project_id=? AND kind='generate'", (pid,))["n"] == 1
+    final_text = [m for m in store.list_messages(pid) if m["kind"] == "text"][-1]["content"]["text"]
+    assert "没有看到剑" in final_text
+    assert "剑清晰可见" in final_text

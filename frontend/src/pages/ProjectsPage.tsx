@@ -46,7 +46,7 @@ export default function ProjectsPage() {
     <div className="mx-auto flex h-full max-w-5xl flex-col px-8 py-6">
       <header className="flex items-center justify-between">
         <Logo />
-        <span className="text-xs text-dim">本地单人版 · v0.2</span>
+        <span className="text-xs text-dim">本地单人版 · v0.3</span>
       </header>
 
       <div className="mt-16">

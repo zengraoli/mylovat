@@ -7,6 +7,7 @@ vi.mock('./api', () => ({
     restoreItem: vi.fn().mockResolvedValue({}),
     deleteItem: vi.fn().mockResolvedValue({}),
     updateItem: vi.fn().mockResolvedValue({}),
+    batchUpdateItems: vi.fn().mockResolvedValue({ items: [] }),
   },
 }))
 
@@ -16,6 +17,7 @@ function item(id: string, x = 0): CanvasItem {
   return {
     id,
     project_id: 'p1',
+    page_id: 'page1',
     asset_id: 'a1',
     name: '图',
     x,
@@ -23,6 +25,7 @@ function item(id: string, x = 0): CanvasItem {
     width: 100,
     height: 100,
     z: 1,
+    group_id: null,
     status: 'ready',
     error: null,
     payload: {},
@@ -39,10 +42,10 @@ describe('HistoryStack', () => {
     stack.push({ label: '移动', changes: [{ id: 'i1', before, after }] })
 
     await stack.undo()
-    expect(api.updateItem).toHaveBeenCalledWith('i1', expect.objectContaining({ x: 0 }))
+    expect(api.batchUpdateItems).toHaveBeenCalledWith('page1', [expect.objectContaining({ id: 'i1', x: 0 })])
 
     await stack.redo()
-    expect(api.updateItem).toHaveBeenCalledWith('i1', expect.objectContaining({ x: 200 }))
+    expect(api.batchUpdateItems).toHaveBeenCalledWith('page1', [expect.objectContaining({ id: 'i1', x: 200 })])
   })
 
   it('删除后撤销按原 id 恢复', async () => {
@@ -75,6 +78,36 @@ describe('HistoryStack', () => {
     await stack.undo()
     stack.push({ label: '移动', changes: [{ id: 'i1', before: item('i1', 0), after: item('i1', 300) }] })
     expect(await stack.redo()).toBeNull()
+  })
+
+  it('编组更新携带 group_id 且一批更新只调用一次', async () => {
+    const stack = new HistoryStack()
+    const before = { ...item('i1'), group_id: null }
+    const after = { ...item('i1'), group_id: 'g1' }
+    stack.push({ label: '创建编组', changes: [{ id: 'i1', before, after }] })
+    await stack.undo()
+    expect(api.batchUpdateItems).toHaveBeenCalledWith('page1', [expect.objectContaining({ id: 'i1', group_id: null })])
+    await stack.redo()
+    expect(api.batchUpdateItems).toHaveBeenLastCalledWith('page1', [expect.objectContaining({ id: 'i1', group_id: 'g1' })])
+  })
+
+  it('合并撤销先删新图再恢复原图，重做恢复原 ID', async () => {
+    const stack = new HistoryStack()
+    const first = { ...item('i1'), group_id: 'g1' }
+    const second = { ...item('i2'), group_id: 'g1' }
+    const merged = item('merged', 50)
+    stack.push({ label: '合并图层', changes: [
+      { id: 'i1', before: first, after: null },
+      { id: 'i2', before: second, after: null },
+      { id: 'merged', before: null, after: merged },
+    ] })
+    await stack.undo()
+    expect(vi.mocked(api.deleteItem).mock.calls.map((call) => call[0])).toEqual(['merged'])
+    expect(vi.mocked(api.restoreItem).mock.calls.map((call) => call[1].id)).toEqual(['i2', 'i1'])
+    expect(vi.mocked(api.restoreItem).mock.calls[1][1].group_id).toBe('g1')
+    await stack.redo()
+    expect(vi.mocked(api.deleteItem).mock.calls.map((call) => call[0])).toEqual(['merged', 'i1', 'i2'])
+    expect(vi.mocked(api.restoreItem).mock.calls[2][1].id).toBe('merged')
   })
 
   it('多选操作作为一条历史', async () => {

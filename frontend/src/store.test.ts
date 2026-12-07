@@ -7,6 +7,7 @@ vi.mock('./api', () => ({
     setActivePage: vi.fn().mockResolvedValue({}),
     getPageItems: vi.fn().mockResolvedValue({ items: [] }),
     updateItem: vi.fn().mockResolvedValue({}),
+    batchUpdateItems: vi.fn().mockResolvedValue({ items: [] }),
     restoreItem: vi.fn().mockResolvedValue({}),
     deleteItem: vi.fn().mockResolvedValue({}),
   },
@@ -26,7 +27,8 @@ const pages: CanvasPage[] = [
 function item(id: string, pageId: string, status: CanvasItem['status'] = 'ready'): CanvasItem {
   return {
     id, project_id: 'p1', page_id: pageId, asset_id: 'a1', name: '图片', x: 0, y: 0,
-    width: 100, height: 100, z: 1, status, error: null, payload: {},
+    width: 100, height: 100, z: 1, group_id: null, status, error: null, payload: {},
+    asset: { id: 'a1' } as CanvasItem['asset'],
   }
 }
 
@@ -64,10 +66,22 @@ describe('多页面前端状态', () => {
     useStore.getState().record('移动页面 1', [{ id: 'i1', before: item('i1', 'page1'), after: { ...item('i1', 'page1'), x: 100 } }])
     useStore.getState().record('移动页面 2', [{ id: 'i2', before: item('i2', 'page2'), after: { ...item('i2', 'page2'), x: 200 } }])
     await useStore.getState().undo('page1')
-    expect(api.updateItem).toHaveBeenCalledWith('i1', expect.objectContaining({ x: 0 }))
+    expect(api.batchUpdateItems).toHaveBeenCalledWith('page1', [expect.objectContaining({ id: 'i1', x: 0 })])
     expect(api.updateItem).not.toHaveBeenCalledWith('i2', expect.anything())
     expect(useStore.getState().histories.page2.past).toHaveLength(1)
     expect(useStore.getState().histories.page1.future).toHaveLength(1)
+  })
+
+  it('组闭包只扩展当前页，不影响另一页', () => {
+    useStore.setState({
+      itemsByPage: {
+        page1: [{ ...item('i1', 'page1'), group_id: 'g1' }, { ...item('i2', 'page1'), group_id: 'g1' }],
+        page2: [{ ...item('i3', 'page2'), group_id: 'g1' }],
+      },
+    })
+    useStore.getState().setSelection(['i1'], 'page1')
+    expect(useStore.getState().selectedByPage.page1).toEqual(['i1', 'i2'])
+    expect(useStore.getState().selectedByPage.page2 || []).toEqual([])
   })
 
   it('移出参考关系不移除任何画布元素', () => {

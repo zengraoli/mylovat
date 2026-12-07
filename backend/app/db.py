@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS items (
     width REAL NOT NULL,
     height REAL NOT NULL,
     z INTEGER NOT NULL DEFAULT 0,
+    group_id TEXT,
     status TEXT NOT NULL DEFAULT 'ready',
     error TEXT,
     payload TEXT,
@@ -133,11 +134,11 @@ def close_db(exc=None):
         _local.conn = None
 
 
-def backup_database(conn: sqlite3.Connection) -> Path:
+def backup_database(conn: sqlite3.Connection, version="v03") -> Path:
     backup_dir = Config.DATA_DIR / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    path = backup_dir / f"app-v02-{stamp}.db"
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    path = backup_dir / f"app-{version}-{stamp}.db"
     target = sqlite3.connect(str(path))
     try:
         conn.backup(target)
@@ -187,13 +188,17 @@ def _backfill_project(conn, project_id):
 
 def init_db():
     conn = get_db()
-    if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
-        backup_database(conn)
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version < 2:
+        backup_database(conn, "v02")
+    elif version < 3:
+        backup_database(conn, "v03")
     conn.executescript(SCHEMA)
     for table, column, declaration in (
         ("projects", "active_page_id", "TEXT"),
         ("assets", "name", "TEXT NOT NULL DEFAULT ''"),
         ("items", "page_id", "TEXT"),
+        ("items", "group_id", "TEXT"),
         ("jobs", "page_id", "TEXT"),
         ("jobs", "started_at", "TEXT"),
     ):
@@ -201,6 +206,7 @@ def init_db():
     conn.executescript("""
         CREATE INDEX IF NOT EXISTS idx_pages_project_position ON pages(project_id, position);
         CREATE INDEX IF NOT EXISTS idx_items_project_page ON items(project_id, page_id);
+        CREATE INDEX IF NOT EXISTS idx_items_page_group ON items(page_id, group_id);
         CREATE INDEX IF NOT EXISTS idx_jobs_project_page_status ON jobs(project_id, page_id, status);
         CREATE INDEX IF NOT EXISTS idx_references_project_created ON project_references(project_id, created_at);
     """)
@@ -208,7 +214,7 @@ def init_db():
     for project_id in project_ids:
         with conn:
             _backfill_project(conn, project_id)
-    conn.execute("PRAGMA user_version=2")
+    conn.execute("PRAGMA user_version=3")
     conn.commit()
 
 

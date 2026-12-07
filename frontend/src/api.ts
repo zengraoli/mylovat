@@ -1,3 +1,4 @@
+import { QUALITIES } from './types'
 import type { CanvasItem, CanvasPage, GenerateSettings, GenerationJob, Message, Project, ProjectReference } from './types'
 
 async function req<T>(url: string, options?: RequestInit): Promise<T> {
@@ -50,6 +51,26 @@ export const api = {
   updateItem: (id: string, fields: Partial<CanvasItem>) => req<CanvasItem>(`/api/items/${id}`, json('PATCH', fields)),
   deleteItem: (id: string) => req(`/api/items/${id}`, json('DELETE')),
   duplicateItem: (id: string) => req<CanvasItem>(`/api/items/${id}/duplicate`, json('POST')),
+  batchUpdateItems: (pageId: string, updates: Partial<CanvasItem>[]) =>
+    req<{ items: CanvasItem[] }>(`/api/pages/${pageId}/items/batch`, json('PATCH', { updates })),
+  createGroup: (pageId: string, itemIds: string[]) =>
+    req<{ group_id: string; items: CanvasItem[] }>(`/api/pages/${pageId}/groups`, json('POST', { item_ids: itemIds })),
+  ungroup: (pageId: string, groupId: string) =>
+    req<{ items: CanvasItem[] }>(`/api/pages/${pageId}/groups/${groupId}`, json('DELETE')),
+  duplicateItems: (pageId: string, itemIds: string[]) =>
+    req<{ items: CanvasItem[] }>(`/api/pages/${pageId}/items/duplicate`, json('POST', { item_ids: itemIds })),
+  deleteItems: (pageId: string, itemIds: string[]) =>
+    req<{ removed_ids: string[] }>(`/api/pages/${pageId}/items/delete`, json('POST', { item_ids: itemIds })),
+  mergeItems: (pageId: string, itemIds: string[]) =>
+    req<{ item: CanvasItem; removed_ids: string[] }>(`/api/pages/${pageId}/merge`, json('POST', { item_ids: itemIds })),
+  downloadSelection: async (pageId: string, itemIds: string[]) => {
+    const resp = await fetch(`/api/pages/${pageId}/download-selection`, json('POST', { item_ids: itemIds }))
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}))
+      throw new Error(data.error || `下载失败（${resp.status}）`)
+    }
+    return resp.blob()
+  },
   restoreItem: (pid: string, item: CanvasItem) => req<CanvasItem>(`/api/projects/${pid}/items`, json('POST', item)),
   uploadFiles: async (pid: string, files: File[], pageId?: string) =>
     uploadRequest(pid, 'upload', files, pageId) as Promise<{ items: CanvasItem[] }>,
@@ -68,8 +89,15 @@ export const api = {
   retryItem: (id: string) => req(`/api/items/${id}/retry`, json('POST')),
   editItem: (id: string, body: { tool: string; instruction?: string; ratio?: string; quality?: string }) =>
     req<{ job_id: string; item_id: string }>(`/api/items/${id}/edit`, json('POST', body)),
-  transformItem: (id: string, body: { op: string; x?: number; y?: number; w?: number; h?: number }) =>
+  transformItem: (id: string, body: { op: string; x?: number; y?: number; w?: number; h?: number; brightness?: number; contrast?: number; saturation?: number; temperature?: number }) =>
     req<CanvasItem>(`/api/items/${id}/transform`, json('POST', body)),
+  eraseItem: (id: string, mask: Blob, quality = 'low') => {
+    if (!QUALITIES.some((option) => option.value === quality)) throw new Error('不支持的质量')
+    const form = new FormData()
+    form.append('mask', mask, 'mask.png')
+    form.append('quality', quality)
+    return req<{ job_id: string; item_id: string }>(`/api/items/${id}/erase`, { method: 'POST', body: form })
+  },
   sendMessage: (pid: string, text: string, refAssetIds: string[], pageId?: string) =>
     req(`/api/projects/${pid}/messages`, json('POST', { text, ref_asset_ids: refAssetIds, page_id: pageId })),
   retryAgent: (pid: string, pageId?: string) =>

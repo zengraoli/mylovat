@@ -29,15 +29,27 @@ async function apply(item: CanvasItem | null, previous: CanvasItem | null): Prom
       width: item.width,
       height: item.height,
       z: item.z,
+      group_id: item.group_id,
       name: item.name,
     })
   }
 }
 
 export async function applyEntry(entry: HistoryEntry, direction: 'after' | 'before') {
-  for (const c of entry.changes) {
-    if (direction === 'after') await apply(c.after, c.before)
-    else await apply(c.before, c.after)
+  const ordered = direction === 'after' ? entry.changes : [...entry.changes].reverse()
+  const updates = ordered.filter((change) => direction === 'after' ? change.after && change.before : change.before && change.after)
+  if (updates.length) {
+    const pageId = (updates[0].before || updates[0].after)!.page_id
+    await api.batchUpdateItems(pageId, updates.map((change) => {
+      const item = (direction === 'after' ? change.after : change.before)!
+      return { id: item.id, x: item.x, y: item.y, width: item.width, height: item.height, z: item.z, group_id: item.group_id, name: item.name }
+    }))
+  }
+  for (const change of ordered) {
+    const item = direction === 'after' ? change.after : change.before
+    const previous = direction === 'after' ? change.before : change.after
+    if (item && previous) continue
+    await apply(item, previous)
   }
 }
 
@@ -54,16 +66,26 @@ export class HistoryStack {
   async undo(): Promise<HistoryEntry | null> {
     const entry = this.past.pop()
     if (!entry) return null
-    await applyEntry(entry, 'before')
-    this.future.push(entry)
-    return entry
+    try {
+      await applyEntry(entry, 'before')
+      this.future.push(entry)
+      return entry
+    } catch (error) {
+      this.past.push(entry)
+      throw error
+    }
   }
 
   async redo(): Promise<HistoryEntry | null> {
     const entry = this.future.pop()
     if (!entry) return null
-    await applyEntry(entry, 'after')
-    this.past.push(entry)
-    return entry
+    try {
+      await applyEntry(entry, 'after')
+      this.past.push(entry)
+      return entry
+    } catch (error) {
+      this.future.push(entry)
+      throw error
+    }
   }
 }

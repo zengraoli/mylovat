@@ -9,6 +9,7 @@ const TOOL_LABELS: Record<string, string> = {
   quick: '正在快捷编辑',
   expand: '正在扩图',
   remove_bg: '去背景中',
+  erase: '正在智能消除',
 }
 
 export default function GeneratingNode({ item, job, zoom, clock = Date.now }: { item: CanvasItem; job?: GenerationJob; zoom: number; clock?: () => number }) {

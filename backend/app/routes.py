@@ -1,8 +1,12 @@
 import io
 import ipaddress
 import json
+import math
 import queue
+import re
+import shutil
 import socket
+import zipfile
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -10,7 +14,8 @@ from flask import Blueprint, Response, current_app, jsonify, request, send_file
 from PIL import Image
 
 from . import agent, db, store
-from .imaging import crop, flip, open_image, rotate90, save_png
+from .events import bus
+from .imaging import adjust_image, crop, enhance_image, flip, merge_canvas_images, open_image, rotate90, save_png
 from .jobs import create_job, submit_edit, submit_generate
 from .placement import find_positions
 from .sizes import MAX_COUNT, QUALITIES, RATIO_SIZES, placeholder_size
@@ -40,6 +45,48 @@ def _valid_refs(pid, asset_ids):
         if asset and asset["project_id"] == pid and aid not in refs:
             refs.append(aid)
     return refs
+
+
+def _item_ids(values, minimum=1):
+    if not isinstance(values, list) or len(values) < minimum:
+        raise ValueError(f"至少选择 {minimum} 张图片")
+    if any(not isinstance(iid, str) or not iid for iid in values) or len(set(values)) != len(values):
+        raise ValueError("图片 ID 无效或重复")
+    return values
+
+
+def _selected_rows(conn, page_id, item_ids, ready=False):
+    ids = _item_ids(item_ids)
+    placeholders = ",".join("?" for _ in ids)
+    condition = " AND status='ready' AND asset_id IS NOT NULL" if ready else ""
+    rows = conn.execute(
+        f"SELECT * FROM items WHERE page_id=? AND id IN ({placeholders}){condition}", [page_id, *ids]
+    ).fetchall()
+    if len(rows) != len(ids):
+        raise ValueError("所选图片不存在、未就绪或不属于当前页面")
+    by_id = {row["id"]: row for row in rows}
+    return [by_id[iid] for iid in ids]
+
+
+def _finite_number(value, label, positive=False):
+    if isinstance(value, bool):
+        raise ValueError(f"{label}无效")
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label}无效") from exc
+    if not math.isfinite(number) or (positive and number <= 0):
+        raise ValueError(f"{label}无效")
+    return number
+
+
+def _adjustment(b, key, default, minimum, maximum):
+    if key not in b:
+        return default
+    value = _finite_number(b[key], "调色参数")
+    if not minimum <= value <= maximum:
+        raise ValueError("调色参数超出范围")
+    return value
 
 
 @api.get("/health")
@@ -372,10 +419,14 @@ def restore_item(pid):
         return err("页面不存在", 404)
     if store.get_item(b.get("id", "")):
         return jsonify(store.item_to_dict(store.get_item(b["id"])))
+    asset = store.get_asset(b.get("asset_id")) if b.get("asset_id") else None
+    if b.get("asset_id") and (not asset or asset["project_id"] != pid):
+        return err("图片资产不存在", 404)
     item = store.create_item(
         pid, b.get("x", 0), b.get("y", 0), b.get("width", 100), b.get("height", 100),
         asset_id=b.get("asset_id"), name=b.get("name", ""), status=b.get("status", "ready"),
         payload=b.get("payload"), z=b.get("z"), item_id=b.get("id"), page_id=b.get("page_id"),
+        group_id=b.get("group_id"),
     )
     return jsonify(store.item_to_dict(item)), 201
 
@@ -385,7 +436,7 @@ def update_item(iid):
     it = store.get_item(iid)
     if not it:
         return err("元素不存在", 404)
-    fields = {k: body()[k] for k in ("x", "y", "width", "height", "z", "name") if k in body()}
+    fields = {k: body()[k] for k in ("x", "y", "width", "height", "z", "name", "group_id") if k in body()}
     return jsonify(store.item_to_dict(store.update_item(iid, **fields)))
 
 
@@ -407,6 +458,265 @@ def duplicate_item(iid):
         asset_id=it["asset_id"], name=it["name"], payload=db.loads(it["payload"], {}), page_id=it["page_id"],
     )
     return jsonify(store.item_to_dict(new)), 201
+
+
+@api.patch("/pages/<page_id>/items/batch")
+def batch_update_items(page_id):
+    page = store.get_page(page_id)
+    if not page:
+        return err("页面不存在", 404)
+    updates = body().get("updates")
+    if not isinstance(updates, list) or not updates:
+        return err("没有要更新的图片")
+    try:
+        ids = _item_ids([update.get("id") if isinstance(update, dict) else None for update in updates])
+        conn = db.get_db()
+        with conn:
+            _selected_rows(conn, page_id, ids)
+            for update in updates:
+                fields = {}
+                for key in ("x", "y", "width", "height"):
+                    if key in update:
+                        fields[key] = _finite_number(update[key], "位置或尺寸", positive=key in ("width", "height"))
+                if "z" in update:
+                    z = _finite_number(update["z"], "层级")
+                    if not z.is_integer():
+                        raise ValueError("层级无效")
+                    fields["z"] = int(z)
+                if "group_id" in update:
+                    group_id = update["group_id"]
+                    if group_id is not None and (not isinstance(group_id, str) or not group_id):
+                        raise ValueError("编组 ID 无效")
+                    fields["group_id"] = group_id
+                if "name" in update:
+                    if not isinstance(update["name"], str):
+                        raise ValueError("图片名称无效")
+                    fields["name"] = update["name"][:80]
+                if not fields:
+                    raise ValueError("没有有效的更新字段")
+                assignments = ",".join(f"{key}=?" for key in fields)
+                conn.execute(
+                    f"UPDATE items SET {assignments},updated_at=? WHERE id=? AND page_id=?",
+                    [*fields.values(), db.now(), update["id"], page_id],
+                )
+            conn.execute("UPDATE projects SET updated_at=? WHERE id=?", (db.now(), page["project_id"]))
+    except ValueError as exc:
+        return err(str(exc))
+    for iid in ids:
+        item = store.get_item(iid)
+        bus.publish(page["project_id"], "item.updated", store.item_to_dict(item))
+    return jsonify({"items": store.list_items(page["project_id"], page_id)})
+
+
+@api.post("/pages/<page_id>/groups")
+def create_group(page_id):
+    page = store.get_page(page_id)
+    if not page:
+        return err("页面不存在", 404)
+    try:
+        ids = _item_ids(body().get("item_ids"), minimum=2)
+        group_id = db.new_id()
+        conn = db.get_db()
+        with conn:
+            _selected_rows(conn, page_id, ids, ready=True)
+            placeholders = ",".join("?" for _ in ids)
+            conn.execute(
+                f"UPDATE items SET group_id=?,updated_at=? WHERE page_id=? AND id IN ({placeholders})",
+                [group_id, db.now(), page_id, *ids],
+            )
+            conn.execute("UPDATE projects SET updated_at=? WHERE id=?", (db.now(), page["project_id"]))
+    except ValueError as exc:
+        return err(str(exc))
+    for iid in ids:
+        bus.publish(page["project_id"], "item.updated", store.item_to_dict(store.get_item(iid)))
+    return jsonify({"group_id": group_id, "items": store.list_items(page["project_id"], page_id)}), 201
+
+
+@api.delete("/pages/<page_id>/groups/<group_id>")
+def delete_group(page_id, group_id):
+    page = store.get_page(page_id)
+    if not page:
+        return err("页面不存在", 404)
+    conn = db.get_db()
+    with conn:
+        rows = conn.execute("SELECT id FROM items WHERE page_id=? AND group_id=?", (page_id, group_id)).fetchall()
+        if not rows:
+            return err("编组不存在", 404)
+        conn.execute("UPDATE items SET group_id=NULL,updated_at=? WHERE page_id=? AND group_id=?", (db.now(), page_id, group_id))
+        conn.execute("UPDATE projects SET updated_at=? WHERE id=?", (db.now(), page["project_id"]))
+    for row in rows:
+        bus.publish(page["project_id"], "item.updated", store.item_to_dict(store.get_item(row["id"])))
+    return jsonify({"items": [store.item_to_dict(store.get_item(row["id"])) for row in rows]})
+
+
+@api.post("/pages/<page_id>/items/duplicate")
+def duplicate_items(page_id):
+    page = store.get_page(page_id)
+    if not page:
+        return err("页面不存在", 404)
+    try:
+        ids = _item_ids(body().get("item_ids"))
+        copies = []
+        events = []
+        conn = db.get_db()
+        with conn:
+            rows = _selected_rows(conn, page_id, ids, ready=True)
+            group_ids = {}
+            next_z = conn.execute("SELECT COALESCE(MAX(z),0)+1 AS z FROM items WHERE page_id=?", (page_id,)).fetchone()["z"]
+            for index, row in enumerate(rows):
+                old_group = row["group_id"]
+                if old_group and old_group not in group_ids:
+                    group_ids[old_group] = db.new_id()
+                item_id = db.new_id()
+                ts = db.now()
+                conn.execute(
+                    """INSERT INTO items (id, project_id, page_id, asset_id, name, x, y, width, height, z, group_id, status, payload, created_at, updated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        item_id, page["project_id"], page_id, row["asset_id"], row["name"],
+                        row["x"] + 40, row["y"] + 40, row["width"], row["height"], next_z + index,
+                        group_ids.get(old_group) if old_group else None, row["status"], row["payload"], ts, ts,
+                    ),
+                )
+                events.append(item_id)
+            conn.execute("UPDATE projects SET updated_at=? WHERE id=?", (db.now(), page["project_id"]))
+        for item_id in events:
+            item = store.item_to_dict(store.get_item(item_id))
+            copies.append(item)
+            bus.publish(page["project_id"], "item.created", item)
+    except ValueError as exc:
+        return err(str(exc))
+    return jsonify({"items": copies}), 201
+
+
+@api.post("/pages/<page_id>/items/delete")
+def delete_items(page_id):
+    page = store.get_page(page_id)
+    if not page:
+        return err("页面不存在", 404)
+    try:
+        ids = _item_ids(body().get("item_ids"))
+        conn = db.get_db()
+        with conn:
+            _selected_rows(conn, page_id, ids)
+            placeholders = ",".join("?" for _ in ids)
+            conn.execute(f"DELETE FROM items WHERE page_id=? AND id IN ({placeholders})", [page_id, *ids])
+            conn.execute("UPDATE projects SET updated_at=? WHERE id=?", (db.now(), page["project_id"]))
+    except ValueError as exc:
+        return err(str(exc))
+    for iid in ids:
+        bus.publish(page["project_id"], "item.deleted", {"id": iid, "page_id": page_id})
+    return jsonify({"removed_ids": ids})
+
+
+@api.post("/pages/<page_id>/download-selection")
+def download_selection(page_id):
+    page = store.get_page(page_id)
+    if not page:
+        return err("页面不存在", 404)
+    try:
+        rows = _selected_rows(db.get_db(), page_id, body().get("item_ids"), ready=True)
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:
+            for row in rows:
+                asset = store.get_asset(row["asset_id"])
+                if not asset or asset["project_id"] != page["project_id"]:
+                    raise ValueError("图片资产不存在")
+                name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", row["name"] or asset["name"] or "图片").strip(" .")[:60] or "图片"
+                name = re.sub(r"\.(png|jpe?g|webp|bmp|gif)$", "", name, flags=re.IGNORECASE)
+                output.write(store.asset_path(asset), f"{name}-{row['id'][:8]}.png")
+        archive.seek(0)
+        return send_file(archive, mimetype="application/zip", as_attachment=True, download_name="mylovart-selection.zip")
+    except (ValueError, OSError) as exc:
+        return err(str(exc) if isinstance(exc, ValueError) else "原图读取失败", 400 if isinstance(exc, ValueError) else 500)
+
+
+@api.post("/pages/<page_id>/merge")
+def merge_items(page_id):
+    page = store.get_page(page_id)
+    if not page:
+        return err("页面不存在", 404)
+    output_path = None
+    opened = []
+    try:
+        ids = _item_ids(body().get("item_ids"), minimum=2)
+        rows = sorted(
+            _selected_rows(db.get_db(), page_id, ids, ready=True),
+            key=lambda row: (row["z"], row["created_at"], row["id"]),
+        )
+        min_x = min(row["x"] for row in rows)
+        min_y = min(row["y"] for row in rows)
+        max_x = max(row["x"] + row["width"] for row in rows)
+        max_y = max(row["y"] + row["height"] for row in rows)
+        bbox_width = max_x - min_x
+        bbox_height = max_y - min_y
+        scale = min(1, 4096 / bbox_width, 4096 / bbox_height)
+        sources = []
+        source_asset_ids = []
+        for row in rows:
+            asset = store.get_asset(row["asset_id"])
+            if not asset or asset["project_id"] != page["project_id"]:
+                raise ValueError("图片资产不存在")
+            image = open_image(store.asset_path(asset))
+            opened.append(image)
+            source_asset_ids.append(asset["id"])
+            sources.append({
+                "image": image, "x": row["x"] - min_x, "y": row["y"] - min_y,
+                "width": row["width"], "height": row["height"], "z": row["z"],
+            })
+        merged = merge_canvas_images(sources, bbox_width, bbox_height, scale)
+        asset_id = db.new_id()
+        item_id = db.new_id()
+        filename = f"{asset_id}.png"
+        output_path = store.assets_dir() / filename
+        save_png(merged, output_path)
+        ts = db.now()
+        params = {
+            "op": "merge", "source_item_ids": ids, "source_asset_ids": source_asset_ids,
+            "output_width": merged.width, "output_height": merged.height,
+        }
+        conn = db.get_db()
+        with conn:
+            _selected_rows(conn, page_id, ids, ready=True)
+            max_z = max(row["z"] for row in rows)
+            conn.execute(
+                """INSERT INTO assets (id, project_id, filename, name, width, height, source, prompt, params, parent_asset_id, created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (asset_id, page["project_id"], filename, "合并图片", merged.width, merged.height, "edited", None, db.dumps(params), None, ts),
+            )
+            conn.execute(
+                """INSERT INTO items (id, project_id, page_id, asset_id, name, x, y, width, height, z, group_id, status, payload, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (item_id, page["project_id"], page_id, asset_id, "合并图片", min_x, min_y, bbox_width, bbox_height, max_z + 1, None, "ready", None, ts, ts),
+            )
+            placeholders = ",".join("?" for _ in ids)
+            conn.execute(f"DELETE FROM items WHERE page_id=? AND id IN ({placeholders})", [page_id, *ids])
+            conn.execute(
+                """INSERT INTO project_references (id, project_id, asset_id, note, origin, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?) ON CONFLICT(project_id, asset_id) DO NOTHING""",
+                (db.new_id(), page["project_id"], asset_id, "", "edited", ts, ts),
+            )
+            conn.execute("UPDATE projects SET updated_at=? WHERE id=?", (ts, page["project_id"]))
+        for iid in ids:
+            bus.publish(page["project_id"], "item.deleted", {"id": iid, "page_id": page_id})
+        result = store.item_to_dict(store.get_item(item_id))
+        bus.publish(page["project_id"], "item.created", result)
+        return jsonify({"item": result, "removed_ids": ids}), 201
+    except ValueError as exc:
+        if output_path:
+            output_path.unlink(missing_ok=True)
+        return err(str(exc))
+    except OSError:
+        if output_path:
+            output_path.unlink(missing_ok=True)
+        return err("合并图片保存失败，请检查磁盘空间", 500)
+    except Exception:
+        if output_path:
+            output_path.unlink(missing_ok=True)
+        raise
+    finally:
+        for image in opened:
+            image.close()
 
 
 # ---------- 直接出图 ----------
@@ -467,11 +777,32 @@ def retry_item(iid):
     item_ids = db.loads(job["item_ids"], [])
     for item_id in item_ids:
         store.update_item(item_id, status="generating", error=None)
-    job_id = create_job(job["project_id"], job["kind"], item_ids, db.loads(job["payload"], {}), page_id=job["page_id"])
-    if job["kind"] == "generate":
-        submit_generate(job_id)
-    else:
-        submit_edit(job_id)
+    payload = db.loads(job["payload"], {})
+    new_job_id = db.new_id()
+    old_mask = None
+    new_mask = None
+    if payload.get("tool") == "erase":
+        old_mask = store.masks_dir() / payload.get("mask_filename", "")
+        if not old_mask.is_file():
+            return err("消除蒙版不可用，请重新涂抹后再试", 409)
+        new_mask = store.masks_dir() / f"{new_job_id}.png"
+        try:
+            shutil.copyfile(old_mask, new_mask)
+        except OSError:
+            return err("消除蒙版读取失败，请重新涂抹后再试", 500)
+        payload = {**payload, "mask_filename": new_mask.name}
+    try:
+        job_id = create_job(job["project_id"], job["kind"], item_ids, payload, page_id=job["page_id"], job_id=new_job_id)
+        if job["kind"] == "generate":
+            submit_generate(job_id)
+        else:
+            submit_edit(job_id)
+    except Exception:
+        if new_mask:
+            new_mask.unlink(missing_ok=True)
+        raise
+    if old_mask:
+        old_mask.unlink(missing_ok=True)
     return jsonify({"job_id": job_id}), 202
 
 
@@ -511,38 +842,119 @@ def edit_item(iid):
     return jsonify({"job_id": job_id, "item_id": item["id"]}), 202
 
 
+@api.post("/items/<iid>/erase")
+def erase_item(iid):
+    src = store.get_item(iid)
+    if not src or not src["asset_id"] or src["status"] != "ready":
+        return err("元素不存在或尚未就绪", 404)
+    source_asset = store.get_asset(src["asset_id"])
+    if not source_asset or source_asset["project_id"] != src["project_id"]:
+        return err("图片资产不存在", 404)
+    quality = request.form.get("quality", "low")
+    if quality not in QUALITIES:
+        return err("不支持的质量")
+    upload = request.files.get("mask")
+    if not upload:
+        return err("请上传消除蒙版")
+    limit = current_app.config["MAX_MASK_BYTES"]
+    data = upload.stream.read(limit + 1)
+    if len(data) > limit:
+        return err("蒙版太大，不能超过 15MB")
+    try:
+        mask = Image.open(io.BytesIO(data))
+        if mask.format != "PNG":
+            raise ValueError("蒙版必须是 PNG")
+        mask.load()
+        mask = mask.convert("RGBA")
+    except Exception:
+        return err("蒙版不是有效的 PNG 图片")
+    if mask.size != (source_asset["width"], source_asset["height"]):
+        return err("蒙版尺寸必须与原图一致")
+    if mask.getchannel("A").getextrema()[0] != 0:
+        return err("请先涂抹要消除的区域")
+
+    job_id = db.new_id()
+    mask_path = store.masks_dir() / f"{job_id}.png"
+    item = None
+    try:
+        save_png(mask, mask_path)
+        w, h = src["width"], src["height"]
+        x, y = find_positions(store.item_rects(src["project_id"], src["page_id"]), [(w, h)], near=src)[0]
+        payload = {
+            "tool": "erase", "source_item_id": iid, "quality": quality,
+            "mask_filename": mask_path.name, "origin": "direct", "blur_asset_id": src["asset_id"],
+        }
+        item = store.create_item(
+            src["project_id"], x, y, w, h, status="generating", name=f"{src['name']} · 智能消除",
+            payload=payload, page_id=src["page_id"],
+        )
+        create_job(src["project_id"], "edit", [item["id"]], payload, page_id=src["page_id"], job_id=job_id)
+        submit_edit(job_id)
+    except Exception:
+        mask_path.unlink(missing_ok=True)
+        db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+        if item:
+            store.delete_item(item["id"])
+        raise
+    return jsonify({"job_id": job_id, "item_id": item["id"]}), 202
+
+
 @api.post("/items/<iid>/transform")
 def transform_item(iid):
     src = store.get_item(iid)
-    if not src or not src["asset_id"]:
-        return err("元素不存在", 404)
+    if not src or not src["asset_id"] or src["status"] != "ready":
+        return err("元素不存在或尚未就绪", 404)
     b = body()
     op = b.get("op")
     asset = store.get_asset(src["asset_id"])
-    img = open_image(store.asset_path(asset))
-    if op == "crop":
-        img = crop(img, int(b.get("x", 0)), int(b.get("y", 0)), int(b.get("w", img.width)), int(b.get("h", img.height)))
-        label = "裁剪"
-    elif op in ("flip_h", "flip_v"):
-        img = flip(img, op == "flip_h")
-        label = "水平翻转" if op == "flip_h" else "垂直翻转"
-    elif op in ("rotate_cw", "rotate_ccw"):
-        img = rotate90(img, op == "rotate_cw")
-        label = "旋转"
-    else:
-        return err("不支持的操作")
+    if not asset or asset["project_id"] != src["project_id"]:
+        return err("图片资产不存在", 404)
+    try:
+        adjustments = {
+            "brightness": _adjustment(b, "brightness", 1.0, 0.5, 1.5),
+            "contrast": _adjustment(b, "contrast", 1.0, 0.5, 1.5),
+            "saturation": _adjustment(b, "saturation", 1.0, 0.5, 1.5),
+            "temperature": _adjustment(b, "temperature", 0.0, -100, 100),
+        } if op == "adjust" else {}
+        img = open_image(store.asset_path(asset))
+        original_size = img.size
+        if op == "crop":
+            img = crop(img, int(b.get("x", 0)), int(b.get("y", 0)), int(b.get("w", img.width)), int(b.get("h", img.height)))
+            label = "裁剪"
+        elif op in ("flip_h", "flip_v"):
+            img = flip(img, op == "flip_h")
+            label = "水平翻转" if op == "flip_h" else "垂直翻转"
+        elif op in ("rotate_cw", "rotate_ccw"):
+            img = rotate90(img, op == "rotate_cw")
+            label = "旋转"
+        elif op == "enhance":
+            img = enhance_image(img)
+            label = "变清晰"
+        elif op == "adjust":
+            img = adjust_image(img, **adjustments)
+            label = "调色"
+        else:
+            return err("不支持的操作")
+    except (TypeError, ValueError) as exc:
+        return err(str(exc) or "图片参数无效")
     aid = db.new_id()
-    save_png(img, store.assets_dir() / f"{aid}.png")
-    new_asset = store.create_asset(
-        src["project_id"], f"{aid}.png", img.width, img.height, "edited",
-        params={"op": op}, parent_asset_id=asset["id"], name=f"{src['name']} · {label}",
-    )
-    store.ensure_reference(src["project_id"], new_asset["id"], "edited")
-    x, y = find_positions(store.item_rects(src["project_id"], src["page_id"]), [(img.width, img.height)], near=src)[0]
-    item = store.create_item(
-        src["project_id"], x, y, img.width, img.height,
-        asset_id=new_asset["id"], name=f"{src['name']} · {label}", page_id=src["page_id"],
-    )
+    path = store.assets_dir() / f"{aid}.png"
+    params = {"op": op, "original_width": original_size[0], "original_height": original_size[1], "output_width": img.width, "output_height": img.height, **adjustments}
+    try:
+        save_png(img, path)
+        new_asset = store.create_asset(
+            src["project_id"], f"{aid}.png", img.width, img.height, "edited",
+            params=params, parent_asset_id=asset["id"], name=f"{src['name']} · {label}",
+        )
+        store.ensure_reference(src["project_id"], new_asset["id"], "edited")
+        x, y = find_positions(store.item_rects(src["project_id"], src["page_id"]), [(img.width, img.height)], near=src)[0]
+        item = store.create_item(
+            src["project_id"], x, y, img.width, img.height,
+            asset_id=new_asset["id"], name=f"{src['name']} · {label}", page_id=src["page_id"],
+        )
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
     return jsonify(store.item_to_dict(item)), 201
 
 
@@ -624,8 +1036,6 @@ def agent_status(pid):
 
 @api.get("/projects/<pid>/events")
 def events(pid):
-    from .events import bus
-
     def stream():
         q = bus.subscribe(pid)
         try:

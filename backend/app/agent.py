@@ -24,6 +24,8 @@ from .sizes import QUALITIES, RATIO_SIZES, placeholder_size
 
 MAX_LOOPS = 12
 MAX_ASK_ROUNDS = 3
+TEXT_STREAM_RETRIES = 2
+TEXT_STREAM_RETRY_DELAY = 0.5
 
 _runs = {}  # project_id -> {"stop": Event, "thread": Thread}
 _runs_lock = threading.Lock()
@@ -40,9 +42,10 @@ SYSTEM_PROMPT = """你是一个图像设计 Agent，在一个左边对话、右�
 - 用户给了多张参考图时，先说明每张图用来参考什么（布局、外形、配色），再出图。
 - 写给图像模型的提示词要具体：主体、构图、风格、配色，以及画面上每一段文字的原文和层级。
 - 工具返回后必须写一段收尾的话：做了什么、用了哪些假设、接下来可以怎么改。图上有文字时提醒用户核对错字。不要只回一个链接或空消息。
+- 出图／改图成功后，必须先对结果里的每个新 item_id 调用 view_image 查看实际新图，再写收尾说明。提示词只是生成目标，不是生成结果；只能描述新图里实际可见的内容，不能把提示词中的主体、物品、文字或细节当作已经生成。关键内容缺失、被遮挡或无法确认时要如实说明，例如「图中没有看到剑」，禁止声称「剑清晰可见」。查看图片和收尾时不得自动追加 generate_image 或 edit_image；只有用户明确提出新的出图／改图需求才能再次调用。
 - 被内容政策拒绝（moderation_blocked）后：说明原因，给一个合规的替代方案并直接出一版。同一个请求不要换着说法反复重试，替代方案再被拒绝就停下。
 - 用了 web_search 或 read_url 就在回复里列出来源链接。
-- 需要看图时用 view_image；需要知道画布上有什么时用 list_canvas。生成完成后不需要再看图。
+- 需要看图时用 view_image；需要知道画布上有什么时用 list_canvas。
 """
 
 
@@ -211,52 +214,77 @@ def _run(pid, stop, page_id=None):
 
 
 def _call_model(pid, client, thinking, stop):
-    """流式调用文本模型，逐字推送回复，返回 (output_items, streamed_text)。"""
+    """流式调用文本模型；仅在工具调用执行前重试网络中断。"""
     input_items = [{"role": "developer", "content": SYSTEM_PROMPT}] + history(pid)
     ask_count = store.get_project(pid)["ask_count"]
     tools = available_tools(ask_count)
     assistant_msg = None
-    text_parts = []
-    first_event = False
-    output_items = []
-    try:
-        with client.responses_stream(input_items, tools) as resp:
-            if resp.status_code != 200:
-                body = resp.read()
-                raise OpenAIError(f"文本模型请求失败（HTTP {resp.status_code}）", status=resp.status_code)
-            for line in resp.iter_lines():
-                if stop.is_set():
-                    break
-                if not line or not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if not data:
-                    continue
-                try:
-                    event = json.loads(data)
-                except ValueError:
-                    continue
-                etype = event.get("type", "")
-                if etype == "response.output_text.delta":
-                    if not first_event:
-                        first_event = True
-                        store.update_message(thinking["id"], {"pkind": "thinking", "status": "done", "text": "思考完成"})
-                    text_parts.append(event.get("delta", ""))
-                    if assistant_msg is None:
-                        assistant_msg = store.add_message(pid, "assistant", "text", {"text": "".join(text_parts)})
-                    else:
-                        store.update_message(assistant_msg["id"], {"text": "".join(text_parts)})
-                elif etype in ("response.completed", "response.incomplete", "response.failed"):
-                    response = event.get("response", {})
-                    output_items = response.get("output", [])
-    except httpx.TimeoutException as exc:
-        raise OpenAIError("OpenAI 请求超时，请稍后点重试", kind="timeout") from exc
-    except httpx.HTTPError as exc:
-        logging.getLogger(__name__).warning("OpenAI 流式响应中断，异常类型=%s", type(exc).__name__)
-        raise OpenAIError("连接 OpenAI 中断，请点击重试", kind="connect") from exc
-    if not first_event:
-        store.update_message(thinking["id"], {"pkind": "thinking", "status": "done", "text": "思考完成"})
-    return output_items, "".join(text_parts)
+    logger = logging.getLogger(__name__)
+
+    for attempt in range(TEXT_STREAM_RETRIES + 1):
+        text_parts = []
+        first_event = False
+        output_items = []
+        stage = "connect"
+        try:
+            with client.responses_stream(input_items, tools) as resp:
+                if resp.status_code != 200:
+                    resp.read()
+                    raise OpenAIError(f"文本模型请求失败（HTTP {resp.status_code}）", status=resp.status_code)
+                stage = "stream"
+                for line in resp.iter_lines():
+                    if stop.is_set():
+                        break
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if not data:
+                        continue
+                    try:
+                        event = json.loads(data)
+                    except ValueError:
+                        continue
+                    etype = event.get("type", "")
+                    if etype == "response.output_text.delta":
+                        if not first_event:
+                            first_event = True
+                            store.update_message(thinking["id"], {"pkind": "thinking", "status": "done", "text": "思考完成"})
+                        text_parts.append(event.get("delta", ""))
+                        if assistant_msg is None:
+                            assistant_msg = store.add_message(pid, "assistant", "text", {"text": "".join(text_parts)})
+                        else:
+                            store.update_message(assistant_msg["id"], {"text": "".join(text_parts)})
+                    elif etype in ("response.completed", "response.incomplete", "response.failed"):
+                        response = event.get("response", {})
+                        output_items = response.get("output", [])
+            if not first_event:
+                store.update_message(thinking["id"], {"pkind": "thinking", "status": "done", "text": "思考完成"})
+            return output_items, "".join(text_parts)
+        except (httpx.HTTPError, OpenAIError) as exc:
+            retryable = isinstance(exc, httpx.HTTPError) or exc.kind in ("connect", "timeout")
+            if not retryable:
+                raise
+            if isinstance(exc, OpenAIError):
+                error = exc
+            elif isinstance(exc, httpx.TimeoutException):
+                error = OpenAIError("OpenAI 请求超时，请稍后点重试", kind="timeout")
+            else:
+                error = OpenAIError("连接 OpenAI 中断，请点击重试", kind="connect")
+            if attempt >= TEXT_STREAM_RETRIES or stop.is_set():
+                logger.warning(
+                    "OpenAI 文本流最终失败，project_id=%s，阶段=%s，异常类型=%s",
+                    pid, stage, type(exc).__name__,
+                )
+                raise error from exc
+            logger.warning(
+                "OpenAI 文本流中断，准备重试，project_id=%s，阶段=%s，attempt=%s/%s，异常类型=%s",
+                pid, stage, attempt + 1, TEXT_STREAM_RETRIES, type(exc).__name__,
+            )
+            if assistant_msg is not None:
+                store.update_message(assistant_msg["id"], {"text": ""})
+            time.sleep(TEXT_STREAM_RETRY_DELAY * (attempt + 1))
+
+    raise OpenAIError("连接 OpenAI 中断，请点击重试", kind="connect")
 
 
 def _dispatch(pid, client, ds, call, name, args, stop, page_id=None):
@@ -382,7 +410,7 @@ def _generation_result(pid, proc_id, job_id, item_ids, refs):
         "asset_ids": [r["asset_id"] for r in results],
     })
     if ok:
-        return {"status": "success", "images": results, "note": "图片已放到画布上，现在写一段收尾说明"}
+        return {"status": "success", "images": results, "note": "图片已放到画布上。必须先用 view_image 逐张查看这些新 item_id，再按实际画面收尾；不要把提示词目标当作结果，不要自动追加出图或改图"}
     moderation = job["error"] == "moderation_blocked"
     if moderation:
         job_payload = db.loads(job["payload"], {})

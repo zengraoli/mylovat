@@ -3,7 +3,7 @@
 import io
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 from .sizes import fit_size
 
@@ -85,3 +85,55 @@ def to_png_bytes(img: Image.Image) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
+
+
+def enhance_image(img: Image.Image) -> Image.Image:
+    rgba = img.convert("RGBA")
+    scale = min(2.0, 4096 / rgba.width, 4096 / rgba.height)
+    size = (max(1, round(rgba.width * scale)), max(1, round(rgba.height * scale)))
+    resized = rgba.resize(size, Image.Resampling.LANCZOS)
+    return resized.filter(ImageFilter.UnsharpMask(radius=1.2, percent=80, threshold=3))
+
+
+def adjust_image(img: Image.Image, brightness=1.0, contrast=1.0, saturation=1.0, temperature=0.0) -> Image.Image:
+    rgba = img.convert("RGBA")
+    alpha = rgba.getchannel("A")
+    rgb = rgba.convert("RGB")
+    rgb = ImageEnhance.Brightness(rgb).enhance(brightness)
+    rgb = ImageEnhance.Contrast(rgb).enhance(contrast)
+    rgb = ImageEnhance.Color(rgb).enhance(saturation)
+    if temperature:
+        red_gain = 1 + temperature / 500
+        blue_gain = 1 - temperature / 500
+        red, green, blue = rgb.split()
+        red = red.point(lambda value: max(0, min(255, round(value * red_gain))))
+        blue = blue.point(lambda value: max(0, min(255, round(value * blue_gain))))
+        rgb = Image.merge("RGB", (red, green, blue))
+    result = rgb.convert("RGBA")
+    result.putalpha(alpha)
+    return result
+
+
+def merge_canvas_images(sources, output_w, output_h, scale) -> Image.Image:
+    canvas = Image.new("RGBA", (max(1, round(output_w * scale)), max(1, round(output_h * scale))), (0, 0, 0, 0))
+    ordered = sorted(enumerate(sources), key=lambda pair: (pair[1]["z"], pair[0]))
+    for _, source in ordered:
+        image = source["image"].convert("RGBA")
+        width = max(1, round(source["width"] * scale))
+        height = max(1, round(source["height"] * scale))
+        if image.size != (width, height):
+            image = image.resize((width, height), Image.Resampling.LANCZOS)
+        position = (round(source["x"] * scale), round(source["y"] * scale))
+        canvas.alpha_composite(image, position)
+    return canvas
+
+
+def composite_erase_result(result: Image.Image, original: Image.Image, mask: Image.Image) -> Image.Image:
+    original = original.convert("RGBA")
+    result = result.convert("RGBA")
+    if result.size != original.size:
+        result = result.resize(original.size, Image.Resampling.LANCZOS)
+    if mask.size != original.size:
+        mask = mask.resize(original.size, Image.Resampling.NEAREST)
+    edit_region = ImageOps.invert(mask.convert("RGBA").getchannel("A"))
+    return Image.composite(result, original, edit_region).convert("RGB")

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { api } from './api'
 import { HistoryStack } from './history'
+import { expandSelectionForGroups } from './lib/canvasSelection'
 import type { CanvasItem, CanvasPage, CanvasView, GenerateSettings, GenerationJob, Message, Project, ProjectReference, Toast } from './types'
 
 export interface Draft extends GenerateSettings {
@@ -38,6 +39,7 @@ interface AppState {
   renamePage: (pageId: string, name: string) => Promise<void>
   deletePage: (pageId: string) => Promise<void>
   upsertItem: (item: CanvasItem) => void
+  setItems: (pageId: string, items: CanvasItem[]) => void
   removeItem: (id: string, pageId?: string) => void
   setSelection: (ids: string[], pageId?: string) => void
   setView: (pageId: string, update: CanvasView | ((view: CanvasView) => CanvasView)) => void
@@ -109,7 +111,7 @@ export const useStore = create<AppState>((set, get) => ({
     eventSource = new EventSource(`/api/projects/${pid}/events`)
     const onItem = (event: MessageEvent) => {
       const item = JSON.parse(event.data) as CanvasItem
-      if (item.status === 'failed' && item.payload?.origin === 'direct' && item.payload?.moderation) {
+      if (item.status === 'failed' && item.payload?.origin === 'direct' && item.payload?.moderation && !item.payload?.tool) {
         set({
           draft: {
             x: item.x,
@@ -203,10 +205,7 @@ export const useStore = create<AppState>((set, get) => ({
     try {
       await api.setActivePage(pid, pageId)
       const result = await api.getPageItems(pid, pageId)
-      set((current) => ({
-        itemsByPage: { ...current.itemsByPage, [pageId]: result.items },
-        pages: current.pages.map((page) => page.id === pageId ? { ...page, item_count: result.items.length } : page),
-      }))
+      get().setItems(pageId, result.items)
     } catch (error: any) {
       get().toast(error.message)
     }
@@ -264,7 +263,7 @@ export const useStore = create<AppState>((set, get) => ({
       const project = get().project
       if (project) {
         const items = await api.getPageItems(project.id, result.active_page_id)
-        set((state) => ({ itemsByPage: { ...state.itemsByPage, [result.active_page_id]: items.items } }))
+        get().setItems(result.active_page_id, items.items)
       }
     } catch (error: any) {
       get().toast(error.message)
@@ -290,6 +289,16 @@ export const useStore = create<AppState>((set, get) => ({
       }
     }),
 
+  setItems: (pageId, items) =>
+    set((state) => ({
+      itemsByPage: { ...state.itemsByPage, [pageId]: sortedItems(items) },
+      pages: state.pages.map((page) => page.id === pageId ? { ...page, item_count: items.length } : page),
+      selectedByPage: {
+        ...state.selectedByPage,
+        [pageId]: expandSelectionForGroups(items, state.selectedByPage[pageId] || []),
+      },
+    })),
+
   removeItem: (id, pageId) =>
     set((state) => {
       const targetPage = pageId || Object.keys(state.itemsByPage).find((key) => state.itemsByPage[key].some((item) => item.id === id))
@@ -307,7 +316,12 @@ export const useStore = create<AppState>((set, get) => ({
 
   setSelection: (ids, pageId) => {
     const target = pageId || get().activePageId
-    if (target) set((state) => ({ selectedByPage: { ...state.selectedByPage, [target]: ids } }))
+    if (target) set((state) => ({
+      selectedByPage: {
+        ...state.selectedByPage,
+        [target]: expandSelectionForGroups(state.itemsByPage[target] || [], ids),
+      },
+    }))
   },
 
   setView: (pageId, update) => {

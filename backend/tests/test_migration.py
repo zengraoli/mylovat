@@ -57,3 +57,35 @@ def test_v01_migration_is_backfilled_and_idempotent(tmp_path, monkeypatch):
     assert len(db.query("SELECT * FROM project_references WHERE project_id='p1'")) == 2
     assert len(list((data_dir / "backups").glob("app-v02-*.db"))) == 1
     db.close_db()
+
+
+def test_v02_to_v03_group_migration_backup_and_idempotency(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    monkeypatch.setattr(Config, "DATA_DIR", data_dir)
+    db.close_db()
+    conn = sqlite3.connect(data_dir / "app.db")
+    conn.executescript(db.SCHEMA)
+    conn.execute("DROP INDEX IF EXISTS idx_items_page_group")
+    conn.execute("ALTER TABLE items DROP COLUMN group_id")
+    conn.execute("PRAGMA user_version=2")
+    ts = "2026-01-01T00:00:00+00:00"
+    conn.execute("INSERT INTO projects (id, name, ask_count, active_page_id, created_at, updated_at) VALUES ('p2', 'v02', 0, 'page', ?, ?)", (ts, ts))
+    conn.execute("INSERT INTO pages (id, project_id, name, position, created_at, updated_at) VALUES ('page', 'p2', '页面 1', 1, ?, ?)", (ts, ts))
+    conn.execute("""INSERT INTO items (id, project_id, page_id, asset_id, name, x, y, width, height, z, status, error, payload, created_at, updated_at)
+                    VALUES ('i2', 'p2', 'page', NULL, '旧图', 0, 0, 64, 64, 1, 'ready', NULL, NULL, ?, ?)""", (ts, ts))
+    conn.commit()
+    conn.close()
+
+    db.init_db()
+    assert db.query_one("SELECT group_id FROM items WHERE id='i2'")["group_id"] is None
+    assert db.get_db().execute("PRAGMA user_version").fetchone()[0] == 3
+    backups = list((data_dir / "backups").glob("app-v03-*.db"))
+    assert len(backups) == 1
+    with sqlite3.connect(backups[0]) as backup:
+        assert backup.execute("SELECT id FROM items").fetchone()[0] == "i2"
+        assert "group_id" not in {row[1] for row in backup.execute("PRAGMA table_info(items)")}
+    db.init_db()
+    assert len(list((data_dir / "backups").glob("app-v03-*.db"))) == 1
+    assert db.query_one("SELECT COUNT(*) AS n FROM items")["n"] == 1
+    db.close_db()

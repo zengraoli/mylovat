@@ -4,12 +4,15 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from PIL import Image
+
 from . import db, store
 from .events import bus
 from .imaging import (
     expand_sides,
     lift_alpha,
     make_expand_canvas,
+    composite_erase_result,
     normalize_for_edit,
     open_image,
     save_png,
@@ -17,7 +20,7 @@ from .imaging import (
 )
 from .openai_client import ModerationBlocked, OpenAIError
 from .progress import estimate_seconds
-from .sizes import RATIO_SIZES, fit_size, placeholder_size, size_for_ratio
+from .sizes import RATIO_SIZES, placeholder_size, size_for_ratio
 
 executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="image-job")
 
@@ -44,7 +47,7 @@ def set_job(job_id, status, error=None):
     bus.publish(job["project_id"], "job.updated", store.job_to_dict(job))
 
 
-def create_job(pid, kind, item_ids, payload, page_id=None):
+def create_job(pid, kind, item_ids, payload, page_id=None, job_id=None):
     first_item = store.get_item(item_ids[0]) if item_ids else None
     page_id = page_id or (first_item["page_id"] if first_item else store.get_project(pid)["active_page_id"])
     if kind == "generate":
@@ -58,7 +61,7 @@ def create_job(pid, kind, item_ids, payload, page_id=None):
         item = store.get_item(iid)
         if item:
             store.update_item(iid, publish=False, payload={**db.loads(item["payload"], {}), "estimated_seconds": payload["estimated_seconds"]})
-    jid = db.new_id()
+    jid = job_id or db.new_id()
     ts = db.now()
     db.execute(
         "INSERT INTO jobs (id, project_id, page_id, kind, status, item_ids, payload, started_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -85,7 +88,7 @@ def _guard(fn, job_id):
         job = db.query_one("SELECT * FROM jobs WHERE id=?", (job_id,))
         if job:
             _fail_items(job, "任务执行失败，请点击重试")
-            set_job(job_id, "failed", str(exc)[:200])
+            set_job(job_id, "failed", "任务执行失败，请点击重试")
 
 
 def _fail_items(job, message, moderation=False):
@@ -229,6 +232,18 @@ def build_edit_request(job, source_asset):
         path = write_temp(img)
         return [path], prompt, f"{w}x{h}", "transparent", "png", cleanup
 
+    if tool == "erase":
+        mask = open_image(store.masks_dir() / payload["mask_filename"]).convert("RGBA")
+        if mask.size != (w, h):
+            mask = mask.resize((w, h), Image.Resampling.NEAREST)
+        path = write_temp(img)
+        mask_path = write_temp(mask)
+        prompt = (
+            "Remove only the content inside the transparent mask area and naturally reconstruct that region using its surroundings. "
+            "Do not add new objects, text or borders. Keep every pixel outside the mask unchanged."
+        )
+        return [path], prompt, f"{w}x{h}", "opaque", "png", cleanup
+
     raise ValueError(f"未知改图工具: {tool}")
 
 
@@ -241,6 +256,8 @@ def run_edit(job_id):
     item_ids = db.loads(job["item_ids"], [])
     set_job(job_id, "running")
     cleanup = []
+    persistent_mask = store.masks_dir() / payload["mask_filename"] if payload.get("tool") == "erase" else None
+    succeeded = False
     try:
         source_item = store.get_item(payload["source_item_id"])
         source_asset = store.get_asset(source_item["asset_id"])
@@ -254,18 +271,27 @@ def run_edit(job_id):
                 paths.append(store.asset_path(a))
         prompt = prompt_with_reference_notes(prompt, edit_refs, payload.get("reference_notes"))
         client = get_client()
-        resp = client.edit_images(prompt, paths, size, payload.get("quality") or "auto", 1, background=background, output_format=fmt)
+        mask_path = cleanup[1] if payload["tool"] == "erase" else None
+        resp = client.edit_images(
+            prompt, paths, size, payload.get("quality") or "auto", 1,
+            background=background, output_format=fmt, mask_path=mask_path,
+        )
         data = resp.get("data", [])
         if not data:
             raise OpenAIError("图像接口没有返回结果，请点击重试")
         if payload["tool"] == "remove_bg":
             import io
 
-            from PIL import Image
-
             img = Image.open(io.BytesIO(base64.b64decode(data[0]["b64_json"])))
             img.load()
             b64 = base64.b64encode(to_png_bytes(lift_alpha(img))).decode()
+        elif payload["tool"] == "erase":
+            import io
+
+            result = Image.open(io.BytesIO(base64.b64decode(data[0]["b64_json"])))
+            result.load()
+            merged = composite_erase_result(result, open_image(cleanup[0]), open_image(cleanup[1]))
+            b64 = base64.b64encode(to_png_bytes(merged)).decode()
         else:
             b64 = data[0]["b64_json"]
         asset = save_result_asset(pid, b64, "edited", payload.get("instruction") or payload["tool"], {
@@ -276,6 +302,7 @@ def run_edit(job_id):
             status="ready", error=None, name=f"{source_item['name'] or '图片'} · {TOOL_NAMES.get(payload['tool'], '改图')}",
         )
         set_job(job_id, "succeeded")
+        succeeded = True
         reset_ask_count(pid)
     except ModerationBlocked as exc:
         _fail_items(job, exc.user_message, moderation=True)
@@ -297,9 +324,11 @@ def run_edit(job_id):
                 os.unlink(p)
             except OSError:
                 pass
+        if succeeded and persistent_mask:
+            persistent_mask.unlink(missing_ok=True)
 
 
-TOOL_NAMES = {"quick": "快捷编辑", "expand": "扩图", "remove_bg": "去背景"}
+TOOL_NAMES = {"quick": "快捷编辑", "expand": "扩图", "remove_bg": "去背景", "erase": "智能消除"}
 
 
 def reset_ask_count(pid):

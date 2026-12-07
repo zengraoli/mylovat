@@ -1,13 +1,16 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   Check,
   Copy,
   Crop,
   Download,
+  Eraser,
   Expand,
   FlipHorizontal2,
   FlipVertical2,
   Loader2,
+  MoreHorizontal,
+  Palette,
   RotateCcw,
   RotateCw,
   Scissors,
@@ -20,8 +23,10 @@ import type { CanvasItem } from '@/types'
 import { RATIOS } from '@/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DEFAULT_ADJUST, type AdjustSettings } from '@/lib/imageAdjust'
 
-export type EditMode = 'quick' | 'expand' | 'crop' | 'transform' | null
+export type EditMode = 'quick' | 'expand' | 'erase' | 'crop' | 'adjust' | 'transform' | null
 
 interface Props {
   item: CanvasItem
@@ -35,14 +40,18 @@ interface Props {
   onCropApply: () => void
   busy: boolean
   setBusy: (b: boolean) => void
+  adjust: AdjustSettings
+  onAdjust: (settings: AdjustSettings) => void
 }
 
-export default function SelectionTools({ item, fontSize, mode, onMode, onSame, onToast, cropRect, onCropRect, onCropApply, busy, setBusy }: Props) {
+export default function SelectionTools({ item, fontSize, mode, onMode, onSame, onToast, cropRect, onCropRect, onCropApply, busy, setBusy, adjust, onAdjust }: Props) {
   const [instruction, setInstruction] = useState('')
   const [ratio, setRatio] = useState('3:2')
+  const running = useRef(false)
 
   const run = async (fn: () => Promise<any>) => {
-    if (busy) return
+    if (busy || running.current) return
+    running.current = true
     setBusy(true)
     try {
       await fn()
@@ -50,40 +59,63 @@ export default function SelectionTools({ item, fontSize, mode, onMode, onSame, o
     } catch (e: any) {
       onToast(e.message)
     } finally {
+      running.current = false
       setBusy(false)
     }
   }
 
-  const tools = [
+  const mainTools = [
     { key: 'quick', label: '快捷编辑', icon: Wand2 },
-    { key: 'expand', label: '扩图改比例', icon: Expand },
+    { key: 'enhance', label: '变清晰', icon: Sparkles },
     { key: 'remove_bg', label: '去背景', icon: Scissors },
+  ] as const
+
+  const moreTools = [
+    { key: 'expand', label: '扩图改比例', icon: Expand },
+    { key: 'erase', label: '智能消除', icon: Eraser },
     { key: 'crop', label: '裁剪', icon: Crop },
-    { key: 'transform', label: '翻转旋转', icon: FlipHorizontal2 },
+    { key: 'adjust', label: '调色', icon: Palette },
+    { key: 'transform', label: '翻转与旋转', icon: FlipHorizontal2 },
   ] as const
 
   return (
-    <div className="flex w-max flex-col items-center gap-1.5" onKeyDown={(e) => e.stopPropagation()}>
+    <div className="flex w-max flex-col items-center gap-1.5" onKeyDown={(e) => {
+      e.stopPropagation()
+      if (e.key === 'Escape') { onAdjust(DEFAULT_ADJUST); onMode(null) }
+    }}>
       <div className="flex w-max items-center gap-0.5 rounded-lg border border-border bg-popover p-1 shadow-xl" style={{ fontSize }}>
-        {tools.map((t) => (
+        {mainTools.map((tool) => (
           <button
-            key={t.key}
-            title={t.label}
-            className={`flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-2 py-1.5 ${
-              mode === t.key ? 'bg-accent text-primary' : 'text-muted-foreground hover:bg-card hover:text-foreground'
+            key={tool.key}
+            title={tool.key === 'enhance' ? '2×放大与适度锐化，不调用模型，不恢复原本不存在的细节' : tool.label}
+            disabled={busy}
+            className={`flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-2 py-1.5 disabled:opacity-40 ${
+              mode === tool.key ? 'bg-accent text-primary' : 'text-muted-foreground hover:bg-card hover:text-foreground'
             }`}
             onClick={() => {
-              if (t.key === 'remove_bg') {
-                run(() => api.editItem(item.id, { tool: 'remove_bg' }))
-              } else {
-                onMode(mode === t.key ? null : t.key)
-              }
+              if (tool.key === 'remove_bg') run(() => api.editItem(item.id, { tool: 'remove_bg' }))
+              else if (tool.key === 'enhance') run(() => api.transformItem(item.id, { op: 'enhance' }))
+              else onMode(mode === tool.key ? null : tool.key)
             }}
           >
-            <t.icon className="size-3.5" />
-            <span className="hidden xl:inline">{t.label}</span>
+            <tool.icon className="size-3.5" />
+            <span className="hidden xl:inline">{tool.label}</span>
           </button>
         ))}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button title="更多图片工具" disabled={busy} className="flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded px-2 py-1.5 text-muted-foreground hover:bg-card hover:text-foreground disabled:opacity-40">
+              <MoreHorizontal className="size-4" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent>
+            {moreTools.map((tool) => (
+              <DropdownMenuItem key={tool.key} onSelect={() => onMode(tool.key)}>
+                <tool.icon className="size-3.5" />{tool.label}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
         <div className="mx-1 h-4 w-px bg-border" />
         <button title="画同款" className="cursor-pointer rounded px-2 py-1.5 text-muted-foreground hover:bg-card hover:text-foreground" onClick={onSame}>
           <Copy className="size-3.5" />
@@ -146,6 +178,43 @@ export default function SelectionTools({ item, fontSize, mode, onMode, onSame, o
           <Button variant="ghost" size="sm" onClick={() => run(() => api.transformItem(item.id, { op: 'rotate_ccw' }))}>
             <RotateCcw /> 反向90°
           </Button>
+        </div>
+      )}
+
+      {mode === 'adjust' && (
+        <div className="w-[340px] rounded-lg border border-border bg-popover p-3 shadow-xl">
+          <p className="mb-3 text-xs text-muted-foreground">即时预览为近似效果，新图由本地 Pillow 处理，不调用模型。</p>
+          {([
+            { key: 'brightness', label: '亮度', min: 50, max: 150, value: adjust.brightness * 100 },
+            { key: 'contrast', label: '对比度', min: 50, max: 150, value: adjust.contrast * 100 },
+            { key: 'saturation', label: '饱和度', min: 50, max: 150, value: adjust.saturation * 100 },
+            { key: 'temperature', label: '色温', min: -100, max: 100, value: adjust.temperature },
+          ] as const).map((control) => (
+            <label key={control.key} className="mb-2 block text-sm text-muted-foreground">
+              <span className="mb-1 flex justify-between"><span>{control.label}</span><span>{Math.round(control.value)}{control.key === 'temperature' ? '' : '%'}</span></span>
+              <input
+                aria-label={control.label}
+                type="range"
+                min={control.min}
+                max={control.max}
+                step={1}
+                value={control.value}
+                disabled={busy}
+                className="w-full accent-primary"
+                onChange={(event) => {
+                  const value = Number(event.currentTarget.value)
+                  onAdjust({ ...adjust, [control.key]: control.key === 'temperature' ? value : value / 100 })
+                }}
+              />
+            </label>
+          ))}
+          <div className="mt-3 flex gap-2">
+            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => onAdjust(DEFAULT_ADJUST)}>重置</Button>
+            <Button type="button" variant="secondary" size="sm" className="flex-1" disabled={busy} onClick={() => { onAdjust(DEFAULT_ADJUST); onMode(null) }}>取消</Button>
+            <Button type="button" size="sm" className="flex-1" disabled={busy} onClick={() => run(() => api.transformItem(item.id, { op: 'adjust', ...adjust }))}>
+              {busy ? <Loader2 className="animate-spin" /> : <Check />}应用为新图
+            </Button>
+          </div>
         </div>
       )}
 
