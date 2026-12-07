@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Globe, Loader2, Pencil, RefreshCw, Sparkles } from 'lucide-react'
 import { api } from '@/api'
-import { useStore } from '@/store'
+import { defaultImageSettings, useStore } from '@/store'
 import type { Message } from '@/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -187,6 +187,7 @@ function RejectionCard({ msg }: { msg: Message }) {
   const setDraft = useStore((s) => s.setDraft)
   const activePageId = useStore((s) => s.activePageId)
   const toast = useStore((s) => s.toast)
+  const settings = useStore((s) => s.project?.image_settings || defaultImageSettings(s.capabilities))
   return (
     <div className="rounded-lg border border-[#6A3944] bg-[#352328] p-3">
       <p className="mb-2 text-sm text-[#FFB1B1]">{msg.content.text}</p>
@@ -201,8 +202,10 @@ function RejectionCard({ msg }: { msg: Message }) {
             width: 1024,
             height: 1024,
             page_id: activePageId || undefined,
+            ...settings,
             prompt: msg.content.prompt,
             ratio: 'auto',
+            size: 'auto',
             quality: 'auto',
             n: 1,
             reference_asset_ids: [],

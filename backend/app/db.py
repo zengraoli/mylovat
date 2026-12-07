@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS projects (
     name TEXT NOT NULL,
     ask_count INTEGER NOT NULL DEFAULT 0,
     active_page_id TEXT,
+    image_settings TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -193,9 +194,12 @@ def init_db():
         backup_database(conn, "v02")
     elif version < 3:
         backup_database(conn, "v03")
+    elif version < 4:
+        backup_database(conn, "v03")
     conn.executescript(SCHEMA)
     for table, column, declaration in (
         ("projects", "active_page_id", "TEXT"),
+        ("projects", "image_settings", "TEXT"),
         ("assets", "name", "TEXT NOT NULL DEFAULT ''"),
         ("items", "page_id", "TEXT"),
         ("items", "group_id", "TEXT"),
@@ -211,10 +215,18 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_references_project_created ON project_references(project_id, created_at);
     """)
     project_ids = [r["id"] for r in conn.execute("SELECT id FROM projects").fetchall()]
+    from .image_models import default_image_settings
+
     for project_id in project_ids:
         with conn:
             _backfill_project(conn, project_id)
-    conn.execute("PRAGMA user_version=3")
+            row = conn.execute("SELECT image_settings FROM projects WHERE id=?", (project_id,)).fetchone()
+            if not loads(row["image_settings"], None):
+                conn.execute(
+                    "UPDATE projects SET image_settings=? WHERE id=?",
+                    (dumps(default_image_settings()), project_id),
+                )
+    conn.execute("PRAGMA user_version=4")
     conn.commit()
 
 

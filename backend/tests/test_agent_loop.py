@@ -62,7 +62,7 @@ class FakeOpenAI:
 class FakeImageClient:
     image_model = "fake-image"
 
-    def generate_images(self, prompt, size, quality, n, reference_paths=None):
+    def generate_images(self, prompt, size, quality, n, reference_paths=None, complexity=None):
         w, h = (1024, 1024) if size == "auto" else map(int, size.split("x"))
         return {"data": [{"b64_json": png_b64(w, h)}] * n, "quality": "high", "size": size}
 
@@ -80,7 +80,7 @@ def setup_fakes(monkeypatch):
     monkeypatch.setattr(agent, "DeepSeekClient", FakeDeepSeek)
     monkeypatch.setattr("app.jobs.get_client", lambda: FakeImageClient())
     monkeypatch.setattr(agent, "submit_generate", lambda job_id: run_generate(job_id))
-    monkeypatch.setattr(agent, "start_agent", lambda pid, page_id=None: True)
+    monkeypatch.setattr(agent, "start_agent", lambda pid, page_id=None, image_settings=None: True)
 
 
 def test_ask_then_generate_flow(client, project, monkeypatch):

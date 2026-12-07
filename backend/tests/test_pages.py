@@ -95,7 +95,7 @@ def test_direct_generation_preserves_page_refs_notes_and_count(client, project, 
     class FakeClient:
         image_model = "fake"
 
-        def generate_images(self, prompt, size, quality, n, reference_paths=None):
+        def generate_images(self, prompt, size, quality, n, reference_paths=None, complexity=None):
             captured.update(prompt=prompt, n=n, refs=reference_paths)
             buf = io.BytesIO()
             Image.new("RGB", (1024, 1024)).save(buf, format="PNG")

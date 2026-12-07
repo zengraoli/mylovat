@@ -16,9 +16,21 @@ from PIL import Image
 from . import agent, db, store
 from .events import bus
 from .imaging import adjust_image, crop, enhance_image, flip, merge_canvas_images, open_image, rotate90, save_png
+from .image_models import (
+    default_image_settings,
+    get_default_model,
+    get_model,
+    normalize_image_settings,
+    placeholder_dimensions,
+    public_capabilities,
+    size_for_legacy_ratio,
+    validate_count,
+    validate_size,
+)
+from .image_pricing import estimate_image_cost
 from .jobs import create_job, submit_edit, submit_generate
 from .placement import find_positions
-from .sizes import MAX_COUNT, QUALITIES, RATIO_SIZES, placeholder_size
+from .sizes import fit_size
 
 api = Blueprint("api", __name__)
 
@@ -94,6 +106,48 @@ def health():
     return jsonify({"ok": True})
 
 
+@api.get("/image-models")
+def image_models():
+    return jsonify(public_capabilities())
+
+
+@api.post("/image-cost/estimate")
+def image_cost_estimate():
+    b = body()
+    try:
+        model = b.get("model") or get_default_model()
+        result = estimate_image_cost(
+            model, b.get("quality"), b.get("size"), b.get("complexity"),
+            b.get("n", 1), operation=b.get("operation") or "generate",
+        )
+    except ValueError as exc:
+        return err(str(exc))
+    return jsonify(result)
+
+
+def _request_image_settings(pid, values, operation="generate", default_quality=None):
+    project = store.get_project(pid)
+    current = db.loads(project["image_settings"], None) or default_image_settings()
+    values = values if isinstance(values, dict) else {}
+    model = values.get("model") or current.get("model") or get_default_model()
+    get_model(model)
+    merged = {**current, **{key: values[key] for key in ("model", "quality", "ratio", "size", "complexity") if key in values}}
+    merged["model"] = model
+    if "quality" not in values:
+        if default_quality is not None:
+            merged["quality"] = default_quality
+        elif model != current.get("model"):
+            merged["quality"] = None
+    if "complexity" not in values and model != current.get("model"):
+        merged["complexity"] = None
+    if "size" not in values:
+        if "ratio" in values:
+            merged["size"] = size_for_legacy_ratio(model, values["ratio"])
+        elif model != current.get("model") and not current.get("size"):
+            merged["size"] = "auto"
+    return normalize_image_settings(model, merged, operation=operation)
+
+
 # ---------- 项目与页面 ----------
 
 @api.get("/projects")
@@ -113,6 +167,37 @@ def get_project(pid):
     if not p:
         return err("项目不存在", 404)
     return jsonify(store.project_to_dict(p))
+
+
+@api.get("/projects/<pid>/image-settings")
+def get_image_settings(pid):
+    project = store.get_project(pid)
+    if not project:
+        return err("项目不存在", 404)
+    return jsonify({"image_settings": db.loads(project["image_settings"], None) or default_image_settings()})
+
+
+@api.patch("/projects/<pid>/image-settings")
+def update_image_settings(pid):
+    project = store.get_project(pid)
+    if not project:
+        return err("项目不存在", 404)
+    b = body()
+    current = db.loads(project["image_settings"], None) or default_image_settings()
+    model = b.get("model") or current.get("model") or get_default_model()
+    quality_reset = False
+    try:
+        get_model(model)
+        if model != current.get("model") and "quality" not in b and current.get("quality") not in get_model(model)["qualities"]:
+            b["quality"] = None
+            quality_reset = True
+        if model != current.get("model") and "complexity" not in b:
+            b["complexity"] = None
+        settings = _request_image_settings(pid, {**current, **b, "model": model})
+    except ValueError as exc:
+        return err(str(exc))
+    store.update_image_settings(pid, settings)
+    return jsonify({"image_settings": settings, "quality_reset": quality_reset})
 
 
 @api.patch("/projects/<pid>")
@@ -730,36 +815,34 @@ def generate(pid):
     prompt = (b.get("prompt") or "").strip()
     if not prompt:
         return err("提示词不能为空")
-    ratio = b.get("ratio", "auto")
-    if ratio != "auto" and ratio not in RATIO_SIZES:
-        return err("不支持的比例")
-    quality = b.get("quality", "auto")
-    if quality not in QUALITIES:
-        return err("不支持的质量")
     try:
-        n = int(b.get("n", 1) or 1)
-    except (TypeError, ValueError):
-        return err("生成数量无效")
-    if not 1 <= n <= MAX_COUNT:
-        return err(f"一次最多出 {MAX_COUNT} 张")
+        settings = _request_image_settings(pid, b)
+        n = validate_count(b.get("n", 1))
+    except ValueError as exc:
+        return err(str(exc))
     refs = _valid_refs(pid, b.get("reference_asset_ids", []))
     reference_notes = store.reference_notes(pid, refs)
-    w, h = placeholder_size(ratio)
+    w, h = placeholder_dimensions(settings["size"])
+    cost_estimate = estimate_image_cost(
+        settings["model"], settings["quality"], settings["size"], settings["complexity"], n,
+    )
+    snapshot = {
+        "prompt": prompt, **settings, "n": n,
+        "reference_asset_ids": refs, "reference_notes": reference_notes,
+        "origin": "direct", "cost_estimate": cost_estimate,
+    }
     near = None
     if "x" in b and "y" in b:
         near = {"x": b["x"] - w - 40, "y": b["y"], "width": w, "height": h}
     positions = find_positions(store.item_rects(pid, page["id"]), [(w, h)] * n, near=near)
     item_ids = []
     for x, y in positions:
-        it = store.create_item(pid, x, y, w, h, status="generating", name=prompt[:16], page_id=page["id"], payload={
-            "prompt": prompt, "ratio": ratio, "quality": quality, "n": n,
-            "reference_asset_ids": refs, "reference_notes": reference_notes, "origin": "direct",
-        })
+        it = store.create_item(
+            pid, x, y, w, h, status="generating", name=prompt[:16],
+            page_id=page["id"], payload=snapshot,
+        )
         item_ids.append(it["id"])
-    job_id = create_job(pid, "generate", item_ids, {
-        "prompt": prompt, "ratio": ratio, "quality": quality, "n": n,
-        "reference_asset_ids": refs, "reference_notes": reference_notes,
-    }, page_id=page["id"])
+    job_id = create_job(pid, "generate", item_ids, snapshot, page_id=page["id"])
     submit_generate(job_id)
     return jsonify({"job_id": job_id, "item_ids": item_ids}), 202
 
@@ -813,30 +896,52 @@ def edit_item(iid):
     src = store.get_item(iid)
     if not src or not src["asset_id"]:
         return err("元素不存在", 404)
+    source_asset = store.get_asset(src["asset_id"])
+    if not source_asset or source_asset["project_id"] != src["project_id"]:
+        return err("图片资产不存在", 404)
     b = body()
     tool = b.get("tool")
-    if tool not in ("quick", "expand", "remove_bg"):
+    if tool not in ("quick", "expand", "remove_bg", "enhance_model"):
         return err("不支持的改图工具")
     if tool == "quick" and not (b.get("instruction") or "").strip():
         return err("请输入修改说明")
-    if tool == "expand" and b.get("ratio") not in RATIO_SIZES:
-        return err("请选择新比例")
-    quality = b.get("quality", "auto")
-    if quality not in QUALITIES:
-        return err("不支持的质量")
-    if tool == "expand":
-        w, h = RATIO_SIZES[b["ratio"]]
-    else:
-        w, h = src["width"], src["height"]
-    refs = _valid_refs(src["project_id"], b.get("reference_asset_ids", []))
+    try:
+        model = b.get("model") or (db.loads(store.get_project(src["project_id"])["image_settings"], {}) or default_image_settings())["model"]
+        get_model(model)
+        if "size" in b:
+            size = b["size"]
+        elif tool == "expand":
+            size = size_for_legacy_ratio(model, b.get("ratio"))
+        elif tool == "enhance_model":
+            size = f"{source_asset['width'] * 2}x{source_asset['height'] * 2}"
+        else:
+            size = "{}x{}".format(*fit_size(source_asset["width"], source_asset["height"]))
+        settings = _request_image_settings(
+            src["project_id"], {**b, "model": model, "size": size}, operation=tool,
+            default_quality="high" if tool == "enhance_model" else None,
+        )
+        if tool in ("expand", "enhance_model") and settings["size"] == "auto":
+            raise ValueError("扩图和模型高清需要明确的目标尺寸")
+    except ValueError as exc:
+        return err(str(exc))
+    refs = [] if tool == "enhance_model" else _valid_refs(src["project_id"], b.get("reference_asset_ids", []))
     reference_notes = store.reference_notes(src["project_id"], refs)
-    x, y = find_positions(store.item_rects(src["project_id"], src["page_id"]), [(w, h)], near=src)[0]
+    w, h = placeholder_dimensions(settings["size"])
+    cost_estimate = estimate_image_cost(**{
+        "model_id": settings["model"], "quality": settings["quality"], "size": settings["size"],
+        "complexity": settings["complexity"], "n": 1, "operation": tool,
+    })
     payload = {
-        "tool": tool, "instruction": b.get("instruction", ""), "ratio": b.get("ratio"),
-        "source_item_id": iid, "quality": quality, "origin": "direct", "blur_asset_id": src["asset_id"],
+        "tool": tool, "instruction": b.get("instruction", ""), **settings, "n": 1,
+        "source_item_id": iid, "origin": "direct", "blur_asset_id": src["asset_id"],
         "reference_asset_ids": refs, "reference_notes": reference_notes,
+        "cost_estimate": cost_estimate,
     }
-    item = store.create_item(src["project_id"], x, y, w, h, status="generating", name=f"{src['name']} · 改图", payload=payload, page_id=src["page_id"])
+    x, y = find_positions(store.item_rects(src["project_id"], src["page_id"]), [(w, h)], near=src)[0]
+    item = store.create_item(
+        src["project_id"], x, y, w, h, status="generating",
+        name=f"{src['name']} · 改图", payload=payload, page_id=src["page_id"],
+    )
     job_id = create_job(src["project_id"], "edit", [item["id"]], payload, page_id=src["page_id"])
     submit_edit(job_id)
     return jsonify({"job_id": job_id, "item_id": item["id"]}), 202
@@ -850,9 +955,18 @@ def erase_item(iid):
     source_asset = store.get_asset(src["asset_id"])
     if not source_asset or source_asset["project_id"] != src["project_id"]:
         return err("图片资产不存在", 404)
-    quality = request.form.get("quality", "low")
-    if quality not in QUALITIES:
-        return err("不支持的质量")
+    try:
+        size = "{}x{}".format(*fit_size(source_asset["width"], source_asset["height"]))
+        settings = _request_image_settings(
+            src["project_id"], {
+                "model": request.form.get("model") or None,
+                "quality": request.form.get("quality", "low"),
+                "complexity": request.form.get("complexity") or None,
+                "size": request.form.get("size") or size,
+            }, operation="erase",
+        )
+    except ValueError as exc:
+        return err(str(exc))
     upload = request.files.get("mask")
     if not upload:
         return err("请上传消除蒙版")
@@ -878,11 +992,16 @@ def erase_item(iid):
     item = None
     try:
         save_png(mask, mask_path)
-        w, h = src["width"], src["height"]
+        w, h = placeholder_dimensions(settings["size"])
         x, y = find_positions(store.item_rects(src["project_id"], src["page_id"]), [(w, h)], near=src)[0]
+        cost_estimate = estimate_image_cost(
+            settings["model"], settings["quality"], settings["size"], settings["complexity"], 1,
+            operation="erase",
+        )
         payload = {
-            "tool": "erase", "source_item_id": iid, "quality": quality,
+            "tool": "erase", "source_item_id": iid, **settings, "n": 1,
             "mask_filename": mask_path.name, "origin": "direct", "blur_asset_id": src["asset_id"],
+            "reference_asset_ids": [], "reference_notes": {}, "cost_estimate": cost_estimate,
         }
         item = store.create_item(
             src["project_id"], x, y, w, h, status="generating", name=f"{src['name']} · 智能消除",
@@ -970,8 +1089,12 @@ def send_message(pid):
     refs = _valid_refs(pid, b.get("ref_asset_ids", []))
     if not text and not refs:
         return err("消息不能为空")
-    agent.record_user_message(pid, text, refs)
-    agent.start_agent(pid, page["id"])
+    try:
+        settings = _request_image_settings(pid, b.get("image_settings") or b, operation="agent_generate")
+    except ValueError as exc:
+        return err(str(exc))
+    agent.record_user_message(pid, text, refs, image_settings=settings)
+    agent.start_agent(pid, page["id"], image_settings=settings)
     return jsonify({"ok": True}), 202
 
 
@@ -980,10 +1103,11 @@ def retry_agent(pid):
     page = _page(pid, body().get("page_id"))
     if not page:
         return err("页面不存在", 404)
-    previous = db.query_one("SELECT id FROM messages WHERE project_id=? AND role='user' ORDER BY seq DESC LIMIT 1", (pid,))
+    previous = db.query_one("SELECT * FROM messages WHERE project_id=? AND role='user' ORDER BY seq DESC LIMIT 1", (pid,))
     if not previous:
         return err("没有可以重试的对话", 409)
-    if not agent.start_agent(pid, page["id"]):
+    content = db.loads(previous["content"], {})
+    if not agent.start_agent(pid, page["id"], image_settings=content.get("image_settings")):
         return err("Agent 正在运行，请稍后再试", 409)
     return jsonify({"ok": True}), 202
 
@@ -1003,8 +1127,9 @@ def answer_questions(pid):
         lines.append(f"问：{question}\n答：{answer or '你来定'}")
     store.update_message(msg["id"], {**msg["content"], "status": "answered", "answers": answers, "skipped": skipped})
     text = ("我对问题的回答（我选择跳过，由你决定）：" if skipped else "我对问题的回答：") + "\n" + "\n".join(lines)
-    agent.record_user_message(pid, text)
-    agent.start_agent(pid, store.get_project(pid)["active_page_id"])
+    settings = _request_image_settings(pid, {}, operation="agent_generate")
+    agent.record_user_message(pid, text, image_settings=settings)
+    agent.start_agent(pid, store.get_project(pid)["active_page_id"], image_settings=settings)
     return jsonify({"ok": True}), 202
 
 
@@ -1016,8 +1141,9 @@ def accept_sample(pid):
         return err("卡片不存在", 404)
     store.update_message(msg["id"], {**msg["content"], "status": "accepted"})
     assumptions = "；".join(msg["content"].get("assumptions", []))
-    agent.record_user_message(pid, f"按这些假设先出一版示例：{assumptions}")
-    agent.start_agent(pid, store.get_project(pid)["active_page_id"])
+    settings = _request_image_settings(pid, {}, operation="agent_generate")
+    agent.record_user_message(pid, f"按这些假设先出一版示例：{assumptions}", image_settings=settings)
+    agent.start_agent(pid, store.get_project(pid)["active_page_id"], image_settings=settings)
     return jsonify({"ok": True}), 202
 
 

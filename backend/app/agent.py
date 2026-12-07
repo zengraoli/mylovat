@@ -17,10 +17,20 @@ from . import db, store
 from .deepseek_client import DeepSeekClient, DeepSeekError
 from .events import bus
 from .imaging import agent_jpeg
+from .image_models import (
+    default_image_settings,
+    get_default_model,
+    get_model,
+    normalize_image_settings,
+    placeholder_dimensions,
+    size_for_legacy_ratio,
+    validate_count,
+)
+from .image_pricing import estimate_image_cost
 from .jobs import create_job, submit_edit, submit_generate
 from .openai_client import OpenAIClient, OpenAIError
 from .placement import find_positions
-from .sizes import QUALITIES, RATIO_SIZES, placeholder_size
+from .sizes import RATIO_SIZES, fit_size
 
 MAX_LOOPS = 12
 MAX_ASK_ROUNDS = 3
@@ -49,8 +59,9 @@ SYSTEM_PROMPT = """你是一个图像设计 Agent，在一个左边对话、右�
 """
 
 
-def available_tools(ask_count):
-    tools = [SHARE_THINKING, ASK_USER, OFFER_SAMPLE, GENERATE_IMAGE, EDIT_IMAGE, WEB_SEARCH, READ_URL, LIST_CANVAS, VIEW_IMAGE]
+def available_tools(ask_count, model_id=None):
+    generate_image, edit_image = image_tool_schemas(model_id or get_default_model())
+    tools = [SHARE_THINKING, ASK_USER, OFFER_SAMPLE, generate_image, edit_image, WEB_SEARCH, READ_URL, LIST_CANVAS, VIEW_IMAGE]
     if ask_count >= MAX_ASK_ROUNDS:
         tools = [t for t in tools if t["name"] != "ask_user"]
     return tools
@@ -70,12 +81,13 @@ def stop_agent(pid):
     return False
 
 
-def start_agent(pid, page_id=None):
+def start_agent(pid, page_id=None, image_settings=None):
     with _runs_lock:
         if pid in _runs:
             return False
         project = store.get_project(pid)
-        run = {"stop": threading.Event(), "page_id": page_id or project["active_page_id"]}
+        settings = image_settings or db.loads(project["image_settings"], None) or default_image_settings()
+        run = {"stop": threading.Event(), "page_id": page_id or project["active_page_id"], "image_settings": settings}
         t = threading.Thread(target=_run_guard, args=(pid, run), daemon=True, name=f"agent-{pid[:8]}")
         run["thread"] = t
         _runs[pid] = run
@@ -85,7 +97,7 @@ def start_agent(pid, page_id=None):
 
 def _run_guard(pid, run):
     try:
-        _run(pid, run["stop"], run.get("page_id"))
+        _run(pid, run["stop"], run.get("page_id"), run.get("image_settings"))
     except OpenAIError as exc:
         logging.getLogger(__name__).warning("Agent 调用失败，project_id=%s，错误类型=%s", pid, type(exc).__name__)
         store.add_message(pid, "assistant", "error", {"text": exc.user_message})
@@ -117,14 +129,17 @@ def append_history(pid, items):
         )
 
 
-def record_user_message(pid, text, ref_asset_ids=None):
+def record_user_message(pid, text, ref_asset_ids=None, image_settings=None):
     """保存用户消息（展示 + Agent 历史），引用图与用途说明按相同顺序发给模型。"""
     valid_refs = []
     for aid in ref_asset_ids or []:
         asset = store.get_asset(aid)
         if asset and asset["project_id"] == pid and aid not in valid_refs:
             valid_refs.append(aid)
-    store.add_message(pid, "user", "text", {"text": text, "refs": valid_refs})
+    content_data = {"text": text, "refs": valid_refs}
+    if image_settings:
+        content_data["image_settings"] = image_settings
+    store.add_message(pid, "user", "text", content_data)
     notes = store.reference_notes(pid, valid_refs)
     ref_note = "".join(
         f"\n（用户引用图片 {index}，asset_id={aid}，用途说明={notes.get(aid) or '未填写'}）"
@@ -140,9 +155,13 @@ def record_user_message(pid, text, ref_asset_ids=None):
 
 # ---------- 主循环 ----------
 
-def _run(pid, stop, page_id=None):
+def _run(pid, stop, page_id=None, image_settings=None):
     bus.publish(pid, "agent.status", {"running": True})
     project = store.get_project(pid)
+    if image_settings is None:
+        latest = db.query_one("SELECT content FROM messages WHERE project_id=? AND role='user' ORDER BY seq DESC LIMIT 1", (pid,))
+        image_settings = (db.loads(latest["content"], {}).get("image_settings") if latest else None)
+    image_settings = image_settings or db.loads(project["image_settings"], None) or default_image_settings()
     page_id = page_id or project["active_page_id"]
     if project and project["name"] == "未命名项目":
         threading.Thread(target=_name_project, args=(pid,), daemon=True).start()
@@ -155,7 +174,7 @@ def _run(pid, stop, page_id=None):
         ask_count = store.get_project(pid)["ask_count"]
         thinking = store.add_message(pid, "assistant", "process", {"pkind": "thinking", "status": "running", "text": "思考中…"})
         try:
-            output_items, streamed_text = _call_model(pid, client, thinking, stop)
+            output_items, streamed_text = _call_model(pid, client, thinking, stop, image_settings["model"])
         except Exception:
             store.update_message(thinking["id"], {"pkind": "thinking", "status": "done", "text": "思考完成"})
             raise
@@ -187,7 +206,10 @@ def _run(pid, stop, page_id=None):
                 }])
                 continue
             if name in ("generate_image", "edit_image"):
-                task = _tool_generate(pid, args, stop, page_id) if name == "generate_image" else _tool_edit(pid, args, stop, page_id)
+                task = (
+                    _tool_generate(pid, args, stop, page_id, image_settings)
+                    if name == "generate_image" else _tool_edit(pid, args, stop, page_id, image_settings)
+                )
                 if "job_id" in task:
                     pending.append((call, task))
                 else:
@@ -213,11 +235,11 @@ def _run(pid, stop, page_id=None):
     store.add_message(pid, "assistant", "text", {"text": "这一轮步骤较多，先到这里。需要继续的话直接说。"})
 
 
-def _call_model(pid, client, thinking, stop):
+def _call_model(pid, client, thinking, stop, model_id=None):
     """流式调用文本模型；仅在工具调用执行前重试网络中断。"""
     input_items = [{"role": "developer", "content": SYSTEM_PROMPT}] + history(pid)
     ask_count = store.get_project(pid)["ask_count"]
-    tools = available_tools(ask_count)
+    tools = available_tools(ask_count, model_id or get_default_model())
     assistant_msg = None
     logger = logging.getLogger(__name__)
 
@@ -287,7 +309,7 @@ def _call_model(pid, client, thinking, stop):
     raise OpenAIError("连接 OpenAI 中断，请点击重试", kind="connect")
 
 
-def _dispatch(pid, client, ds, call, name, args, stop, page_id=None):
+def _dispatch(pid, client, ds, call, name, args, stop, page_id=None, image_settings=None):
     """执行一个工具调用，返回 (output, end_loop)。"""
     if name == "ask_user":
         questions = args.get("questions", [])[:3]
@@ -302,11 +324,11 @@ def _dispatch(pid, client, ds, call, name, args, stop, page_id=None):
         return json.dumps({"status": "waiting_user", "note": "已建议先出示例，等用户确认"}, ensure_ascii=False), True
 
     if name == "generate_image":
-        result = _tool_generate(pid, args, stop, page_id)
+        result = _tool_generate(pid, args, stop, page_id, image_settings)
         return json.dumps(result, ensure_ascii=False), False
 
     if name == "edit_image":
-        result = _tool_edit(pid, args, stop, page_id)
+        result = _tool_edit(pid, args, stop, page_id, image_settings)
         return json.dumps(result, ensure_ascii=False), False
 
     if name == "web_search":
@@ -352,46 +374,68 @@ def _wait_jobs(pid, job_ids, stop):
             return
 
 
-def _tool_generate(pid, args, stop, page_id=None):
+def _tool_generate(pid, args, stop, page_id=None, image_settings=None):
     prompt = args.get("prompt", "")
-    ratio = args.get("ratio", "auto")
-    if ratio not in RATIO_SIZES and ratio != "auto":
-        ratio = "auto"
-    quality = args.get("quality", "auto")
-    if quality not in QUALITIES:
-        quality = "auto"
-    n = max(1, min(4, int(args.get("n", 1) or 1)))
+    if not isinstance(prompt, str) or not prompt.strip():
+        return {"status": "failed", "error": "提示词不能为空"}
+    run_settings = image_settings or db.loads(store.get_project(pid)["image_settings"], None) or default_image_settings()
+    try:
+        n = validate_count(args.get("n", 1))
+        model = run_settings["model"]
+        size = args.get("size")
+        if size is None:
+            size = size_for_legacy_ratio(model, args["ratio"]) if "ratio" in args else run_settings["size"]
+        settings = normalize_image_settings(model, {
+            "quality": args.get("quality") or run_settings.get("quality"),
+            "complexity": args.get("complexity") if "complexity" in args else run_settings.get("complexity"),
+            "size": size,
+        }, operation="agent_generate")
+    except (ValueError, TypeError) as exc:
+        return {"status": "failed", "error": str(exc)}
     refs = []
     for aid in args.get("reference_asset_ids", []):
         asset = store.get_asset(aid)
         if asset and asset["project_id"] == pid and aid not in refs:
             refs.append(aid)
     proc = store.add_message(pid, "assistant", "process", {"pkind": "generate", "status": "running", "text": "正在生成图片", "item_ids": []})
-    item_ids, job_id = _create_generation(pid, prompt, ratio, quality, n, refs, args.get("name"), page_id)
+    item_ids, job_id = _create_generation(
+        pid, prompt, settings["ratio"], settings["quality"], n, refs, args.get("name"), page_id,
+        size=settings["size"], complexity=settings["complexity"], model=model,
+    )
     store.update_message(proc["id"], {"pkind": "generate", "status": "running", "text": "正在生成图片", "item_ids": item_ids})
     return {"proc_id": proc["id"], "job_id": job_id, "item_ids": item_ids}
 
 
-def _create_generation(pid, prompt, ratio, quality, n, refs, name=None, page_id=None):
-    page_id = page_id or store.get_project(pid)["active_page_id"]
+def _create_generation(pid, prompt, ratio, quality, n, refs, name=None, page_id=None, size=None, complexity=None, model=None):
+    project = store.get_project(pid)
+    page_id = page_id or project["active_page_id"]
+    model = model or db.loads(project["image_settings"], {}).get("model") or get_default_model()
+    settings = normalize_image_settings(model, {
+        "quality": quality,
+        "complexity": complexity,
+        "size": size or size_for_legacy_ratio(model, ratio),
+    }, operation="agent_generate")
+    n = validate_count(n)
     reference_notes = store.reference_notes(pid, refs)
-    w, h = placeholder_size(ratio)
+    w, h = placeholder_dimensions(settings["size"])
+    cost_estimate = estimate_image_cost(
+        model, settings["quality"], settings["size"], settings["complexity"], n,
+        operation="agent_generate",
+    )
+    payload = {
+        "prompt": prompt, **settings, "n": n,
+        "reference_asset_ids": refs, "reference_notes": reference_notes,
+        "origin": "agent", "cost_estimate": cost_estimate,
+    }
     positions = find_positions(store.item_rects(pid, page_id), [(w, h)] * n)
     item_ids = []
     for x, y in positions:
         it = store.create_item(
             pid, x, y, w, h, status="generating",
-            name=name or prompt[:16], page_id=page_id,
-            payload={
-                "prompt": prompt, "ratio": ratio, "quality": quality, "n": n,
-                "reference_asset_ids": refs, "reference_notes": reference_notes, "origin": "agent",
-            },
+            name=name or prompt[:16], page_id=page_id, payload=payload,
         )
         item_ids.append(it["id"])
-    job_id = create_job(pid, "generate", item_ids, {
-        "prompt": prompt, "ratio": ratio, "quality": quality, "n": n,
-        "reference_asset_ids": refs, "reference_notes": reference_notes,
-    }, page_id=page_id)
+    job_id = create_job(pid, "generate", item_ids, payload, page_id=page_id)
     submit_generate(job_id)
     return item_ids, job_id
 
@@ -422,14 +466,34 @@ def _generation_result(pid, proc_id, job_id, item_ids, refs):
     return {"status": "failed", "error": job["error"] or "生成失败"}
 
 
-def _tool_edit(pid, args, stop, page_id=None):
-    page_id = page_id or store.get_project(pid)["active_page_id"]
+def _tool_edit(pid, args, stop, page_id=None, image_settings=None):
+    project = store.get_project(pid)
+    page_id = page_id or project["active_page_id"]
     source_item = store.get_item(args.get("item_id", ""))
     if not source_item or not source_item["asset_id"] or source_item["page_id"] != page_id:
         return {"status": "failed", "error": "没找到要改的图，先用 list_canvas 查一遍"}
+    source_asset = store.get_asset(source_item["asset_id"])
     instruction = args.get("instruction", "")
-    ratio = args.get("ratio")
-    tool = "expand" if ratio in RATIO_SIZES else "quick"
+    if not isinstance(instruction, str) or not instruction.strip():
+        return {"status": "failed", "error": "修改说明不能为空"}
+    run_settings = image_settings or db.loads(project["image_settings"], None) or default_image_settings()
+    model = run_settings["model"]
+    ratio = args.get("ratio") or "auto"
+    original_size = "{}x{}".format(*fit_size(source_asset["width"], source_asset["height"]))
+    try:
+        size = args.get("size")
+        if size is None:
+            size = size_for_legacy_ratio(model, ratio) if ratio != "auto" else original_size
+        tool = "expand" if ratio != "auto" or (size != "auto" and size != original_size) else "quick"
+        settings = normalize_image_settings(model, {
+            "quality": args.get("quality") or run_settings.get("quality"),
+            "complexity": args.get("complexity"),
+            "size": size,
+        }, operation=tool)
+        if tool == "expand" and settings["size"] == "auto":
+            raise ValueError("扩图需要明确的目标尺寸")
+    except ValueError as exc:
+        return {"status": "failed", "error": str(exc)}
     refs = []
     for aid in args.get("reference_asset_ids", []):
         asset = store.get_asset(aid)
@@ -437,23 +501,25 @@ def _tool_edit(pid, args, stop, page_id=None):
             refs.append(aid)
     reference_notes = store.reference_notes(pid, refs)
     proc = store.add_message(pid, "assistant", "process", {"pkind": "generate", "status": "running", "text": "正在修改图片", "item_ids": []})
-    w, h = placeholder_size(ratio) if tool == "expand" else (source_item["width"], source_item["height"])
+    w, h = placeholder_dimensions(settings["size"])
+    cost_estimate = estimate_image_cost(
+        model, settings["quality"], settings["size"], settings["complexity"], 1,
+        operation=tool,
+    )
+    payload = {
+        "tool": tool, "instruction": instruction, **settings, "n": 1,
+        "source_item_id": source_item["id"],
+        "reference_asset_ids": refs, "reference_notes": reference_notes,
+        "origin": "agent", "blur_asset_id": source_item["asset_id"],
+        "cost_estimate": cost_estimate,
+    }
     x, y = find_positions(store.item_rects(pid, page_id), [(w, h)], near=source_item)[0]
     item = store.create_item(
-        pid, x, y, w, h, status="generating", name=f"{source_item['name']} · 修改", page_id=page_id,
-        payload={
-            "tool": tool, "instruction": instruction, "ratio": ratio,
-            "source_item_id": source_item["id"], "quality": args.get("quality") or "auto",
-            "reference_asset_ids": refs, "reference_notes": reference_notes,
-            "origin": "agent", "blur_asset_id": source_item["asset_id"],
-        },
+        pid, x, y, w, h, status="generating", name=f"{source_item['name']} · 修改",
+        page_id=page_id, payload=payload,
     )
     store.update_message(proc["id"], {"pkind": "generate", "status": "running", "text": "正在修改图片", "item_ids": [item["id"]]})
-    job_id = create_job(pid, "edit", [item["id"]], {
-        "tool": tool, "instruction": instruction, "ratio": ratio,
-        "source_item_id": source_item["id"], "quality": args.get("quality") or "auto",
-        "reference_asset_ids": refs, "reference_notes": reference_notes,
-    }, page_id=page_id)
+    job_id = create_job(pid, "edit", [item["id"]], payload, page_id=page_id)
     submit_edit(job_id)
     _wait_jobs(pid, [job_id], stop)
     return _generation_result(pid, proc["id"], job_id, [item["id"]], refs)
@@ -559,30 +625,44 @@ OFFER_SAMPLE = _fn(
     {"assumptions": {"type": "array", "items": {"type": "string"}}},
     ["assumptions"],
 )
-GENERATE_IMAGE = _fn(
-    "generate_image", "出一张或一组图。张数严格按用户要求，没说就 1 张。",
-    {
+def image_tool_schemas(model_id):
+    model = get_model(model_id)
+    ratios = list(RATIO_SIZES) + ["auto", "custom"]
+    generate_properties = {
         "prompt": {"type": "string", "description": "写给图像模型的具体提示词"},
-        "ratio": {"type": "string", "enum": list(RATIO_SIZES.keys()) + ["auto"]},
-        "quality": {"type": "string", "enum": ["auto", "low", "medium", "high"]},
+        "ratio": {"type": "string", "enum": ratios},
+        "size": {"type": "string", "description": "最终输出尺寸，auto 或 WIDTHxHEIGHT；预设比例必须填写对应尺寸"},
+        "quality": {"type": "string", "enum": model["qualities"]},
         "n": {"type": "integer", "minimum": 1, "maximum": 4},
         "reference_asset_ids": {"type": "array", "items": {"type": "string"}, "description": "参考图的 asset id"},
         "name": {"type": "string", "description": "图片名称"},
-    },
-    ["prompt", "ratio", "quality", "n", "reference_asset_ids", "name"],
-)
-EDIT_IMAGE = _fn(
-    "edit_image", "改画布上的一张图，结果是新图。需要扩图改比例时传 ratio。新增物品的位置或使用方式有多种合理方案且明显影响动作或构图时，先 ask_user 问最关键的问题；能自然判断或只参考风格配色时直接修改。",
-    {
+    }
+    edit_properties = {
         "item_id": {"type": "string", "description": "画布元素 id，从 list_canvas 或用户引用获得"},
-        "instruction": {"type": "string", "description": "修改说明"},
-        "ratio": {"type": "string", "enum": list(RATIO_SIZES.keys()) + ["auto"], "description": "扩图的新比例，不扩图用 auto"},
-        "quality": {"type": "string", "enum": ["auto", "low", "medium", "high"]},
+        "instruction": {"type": "string", "description": "先写必须保持的内容，再写需要修改的区域或目标"},
+        "ratio": {"type": "string", "enum": ratios, "description": "扩图的新比例，不扩图用 auto"},
+        "size": {"type": "string", "description": "最终输出尺寸，auto 或 WIDTHxHEIGHT；扩图必须明确尺寸"},
+        "quality": {"type": "string", "enum": model["qualities"]},
         "reference_asset_ids": {"type": "array", "items": {"type": "string"}},
         "name": {"type": "string"},
-    },
-    ["item_id", "instruction", "ratio", "quality", "reference_asset_ids", "name"],
-)
+    }
+    generate_required = ["prompt", "ratio", "size", "quality", "n", "reference_asset_ids", "name"]
+    edit_required = ["item_id", "instruction", "ratio", "size", "quality", "reference_asset_ids", "name"]
+    if model["complexities"]:
+        generate_properties["complexity"] = {"type": "string", "enum": model["complexities"]}
+        edit_properties["complexity"] = {"type": "string", "enum": model["complexities"]}
+        generate_required.append("complexity")
+        edit_required.append("complexity")
+    return (
+        _fn(
+            "generate_image", "出一张或一组图。张数严格按用户要求，没说就 1 张。模型由本轮设置固定，不可切换。",
+            generate_properties, generate_required,
+        ),
+        _fn(
+            "edit_image", "改画布上的一张图，结果是新图。需要扩图时传新比例和最终 size。模型由本轮设置固定，不可切换。",
+            edit_properties, edit_required,
+        ),
+    )
 WEB_SEARCH = _fn(
     "web_search", "联网搜索文字资料。",
     {"query": {"type": "string"}},

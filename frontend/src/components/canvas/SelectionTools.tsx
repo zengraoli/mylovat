@@ -20,13 +20,15 @@ import {
 } from 'lucide-react'
 import { api } from '@/api'
 import type { CanvasItem } from '@/types'
-import { RATIOS } from '@/types'
+import { defaultImageSettings, useStore } from '@/store'
+import { profileFor } from '@/lib/imageSettings'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { DEFAULT_ADJUST, type AdjustSettings } from '@/lib/imageAdjust'
+import EnhancePanel from './EnhancePanel'
 
-export type EditMode = 'quick' | 'expand' | 'erase' | 'crop' | 'adjust' | 'transform' | null
+export type EditMode = 'quick' | 'expand' | 'enhance' | 'erase' | 'crop' | 'adjust' | 'transform' | null
 
 interface Props {
   item: CanvasItem
@@ -47,6 +49,10 @@ interface Props {
 export default function SelectionTools({ item, fontSize, mode, onMode, onSame, onToast, cropRect, onCropRect, onCropApply, busy, setBusy, adjust, onAdjust }: Props) {
   const [instruction, setInstruction] = useState('')
   const [ratio, setRatio] = useState('3:2')
+  const capabilities = useStore((s) => s.capabilities)
+  const project = useStore((s) => s.project)
+  const projectSettings = project?.image_settings || defaultImageSettings(capabilities)
+  const ratios = Object.keys(profileFor(capabilities, projectSettings.model)?.ratios || {})
   const running = useRef(false)
 
   const run = async (fn: () => Promise<any>) => {
@@ -87,14 +93,13 @@ export default function SelectionTools({ item, fontSize, mode, onMode, onSame, o
         {mainTools.map((tool) => (
           <button
             key={tool.key}
-            title={tool.key === 'enhance' ? '2×放大与适度锐化，不调用模型，不恢复原本不存在的细节' : tool.label}
+            title={tool.key === 'enhance' ? '选择模型高清或本地快速放大' : tool.label}
             disabled={busy}
             className={`flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-2 py-1.5 disabled:opacity-40 ${
               mode === tool.key ? 'bg-accent text-primary' : 'text-muted-foreground hover:bg-card hover:text-foreground'
             }`}
             onClick={() => {
               if (tool.key === 'remove_bg') run(() => api.editItem(item.id, { tool: 'remove_bg' }))
-              else if (tool.key === 'enhance') run(() => api.transformItem(item.id, { op: 'enhance' }))
               else onMode(mode === tool.key ? null : tool.key)
             }}
           >
@@ -129,6 +134,10 @@ export default function SelectionTools({ item, fontSize, mode, onMode, onSame, o
         </button>
       </div>
 
+      {mode === 'enhance' && (
+        <EnhancePanel item={item} capabilities={capabilities} projectSettings={projectSettings} busy={busy} onRun={run} onClose={() => onMode(null)} />
+      )}
+
       {mode === 'quick' && (
         <div className="flex w-[360px] items-center gap-1.5 rounded-lg border border-border bg-popover p-2 shadow-xl">
           <Input
@@ -148,7 +157,7 @@ export default function SelectionTools({ item, fontSize, mode, onMode, onSame, o
         <div className="w-[360px] rounded-lg border border-border bg-popover p-3 shadow-xl">
           <p className="mb-2 text-sm text-muted-foreground">选择新比例，画面向外补全，原图不变</p>
           <div className="mb-2 grid grid-cols-4 gap-1">
-            {RATIOS.filter((r) => r !== 'auto').map((r) => (
+            {ratios.map((r) => (
               <button
                 key={r}
                 className={`cursor-pointer rounded px-1 py-1.5 text-sm ${ratio === r ? 'bg-accent text-primary' : 'bg-card text-muted-foreground'}`}
@@ -158,7 +167,9 @@ export default function SelectionTools({ item, fontSize, mode, onMode, onSame, o
               </button>
             ))}
           </div>
-          <Button size="sm" className="w-full" disabled={busy} onClick={() => run(() => api.editItem(item.id, { tool: 'expand', ratio, instruction }))}>
+          <Button size="sm" className="w-full" disabled={busy || !ratios.length} onClick={() => run(() => api.editItem(item.id, {
+            tool: 'expand', ratio, size: profileFor(capabilities, projectSettings.model)?.ratios[ratio]?.[0], instruction,
+          }))}>
             {busy ? <Loader2 className="animate-spin" /> : <Expand />} 开始扩图
           </Button>
         </div>

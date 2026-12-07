@@ -87,7 +87,7 @@ def test_generate_validation(client, project):
     assert client.post(f"/api/projects/{pid}/generate", json={"prompt": ""}).status_code == 400
     assert client.post(f"/api/projects/{pid}/generate", json={"prompt": "x", "n": 5}).status_code == 400
     assert client.post(f"/api/projects/{pid}/generate", json={"prompt": "x", "ratio": "5:5"}).status_code == 400
-    assert client.post(f"/api/projects/{pid}/generate", json={"prompt": "x", "quality": "xhigh"}).status_code == 400
+    assert client.post(f"/api/projects/{pid}/generate", json={"prompt": "x", "model": "gpt-image-2", "quality": "xhigh"}).status_code == 400
 
 
 def test_transform_local(client, project):
@@ -114,7 +114,7 @@ def test_generate_with_fake_model(client, project, monkeypatch):
     class FakeClient:
         image_model = "fake-image"
 
-        def generate_images(self, prompt, size, quality, n, reference_paths=None):
+        def generate_images(self, prompt, size, quality, n, reference_paths=None, complexity=None):
             b64 = base64.b64encode(png_bytes(1024, 1024)).decode()
             return {"data": [{"b64_json": b64}] * n, "quality": "high", "size": size}
 

@@ -6,6 +6,7 @@ from pathlib import Path
 from . import db
 from .config import Config
 from .events import bus
+from .image_models import default_image_settings
 
 
 class PageRuleError(ValueError):
@@ -35,6 +36,7 @@ def project_to_dict(p):
         "id": p["id"],
         "name": p["name"],
         "active_page_id": p["active_page_id"],
+        "image_settings": db.loads(p["image_settings"], None) or default_image_settings(),
         "created_at": p["created_at"],
         "updated_at": p["updated_at"],
     }
@@ -47,8 +49,8 @@ def create_project(name="未命名项目"):
     conn = db.get_db()
     with conn:
         conn.execute(
-            "INSERT INTO projects (id, name, active_page_id, created_at, updated_at) VALUES (?,?,?,?,?)",
-            (pid, name, page_id, ts, ts),
+            "INSERT INTO projects (id, name, active_page_id, image_settings, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+            (pid, name, page_id, db.dumps(default_image_settings()), ts, ts),
         )
         conn.execute(
             "INSERT INTO pages (id, project_id, name, position, created_at, updated_at) VALUES (?,?,?,?,?,?)",
@@ -85,6 +87,14 @@ def touch_project(pid):
 
 def rename_project(pid, name):
     db.execute("UPDATE projects SET name=?, updated_at=? WHERE id=?", (name.strip() or "未命名项目", db.now(), pid))
+    return get_project(pid)
+
+
+def update_image_settings(pid, settings):
+    db.execute(
+        "UPDATE projects SET image_settings=?, updated_at=? WHERE id=?",
+        (db.dumps(settings), db.now(), pid),
+    )
     return get_project(pid)
 
 

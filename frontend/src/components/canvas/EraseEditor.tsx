@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { Eraser, Loader2, Redo2, Trash2, Undo2, X } from 'lucide-react'
 import { api } from '@/api'
-import type { CanvasItem } from '@/types'
-import { QUALITIES } from '@/types'
+import type { CanvasItem, ImageQuality } from '@/types'
+import { useStore } from '@/store'
 import { Button } from '@/components/ui/button'
 import CenteredFloatingPanel from './CenteredFloatingPanel'
 
@@ -49,8 +49,12 @@ export default function EraseEditor({ item, left, top, displayWidth, displayHeig
   const [redoStrokes, setRedoStrokes] = useState<EraseStroke[]>([])
   const [current, setCurrent] = useState<EraseStroke | null>(null)
   const [brush, setBrush] = useState(Math.max(4, Math.round(Math.min(asset.width, asset.height) / 20)))
-  const [quality, setQuality] = useState('low')
+  const [quality, setQuality] = useState<ImageQuality>('low')
   const [submitting, setSubmitting] = useState(false)
+  const capabilities = useStore((s) => s.capabilities)
+  const project = useStore((s) => s.project)
+  const settings = project?.image_settings
+  const qualities = capabilities?.models[settings?.model || '']?.qualities || []
 
   if (!maskRef.current) {
     maskRef.current = document.createElement('canvas')
@@ -125,7 +129,7 @@ export default function EraseEditor({ item, left, top, displayWidth, displayHeig
       const blob = await new Promise<Blob>((resolve, reject) => {
         maskRef.current!.toBlob((value) => value ? resolve(value) : reject(new Error('无法生成消除蒙版')), 'image/png')
       })
-      await api.eraseItem(item.id, blob, quality)
+      await api.eraseItem(item.id, blob, quality, { model: settings?.model })
       onClose()
     } catch (error: any) {
       onToast(error?.message || '消除请求失败，请重试')
@@ -167,8 +171,8 @@ export default function EraseEditor({ item, left, top, displayWidth, displayHeig
             setStrokes([...strokes, stroke])
           }}><Redo2 className="size-4" /></button>
           <button title="清空" disabled={!strokes.length || controlsDisabled} className="cursor-pointer rounded p-1.5 text-muted-foreground hover:bg-card disabled:opacity-30" onClick={() => { setStrokes([]); setRedoStrokes([]) }}><Trash2 className="size-4" /></button>
-          <select aria-label="消除质量" value={quality} disabled={controlsDisabled} onChange={(event) => setQuality(event.target.value)} className="rounded border border-border bg-card px-1.5 py-1 text-foreground">
-            {QUALITIES.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+          <select aria-label="消除质量" value={quality} disabled={controlsDisabled} onChange={(event) => setQuality(event.target.value as ImageQuality)} className="rounded border border-border bg-card px-1.5 py-1 text-foreground">
+            {qualities.map((value) => <option key={value} value={value}>{capabilities?.quality_labels[value] || value}</option>)}
           </select>
           <Button size="sm" variant="secondary" disabled={controlsDisabled} onClick={onClose}><X />取消</Button>
           <Button size="sm" disabled={!strokes.length || controlsDisabled} onClick={submit}>

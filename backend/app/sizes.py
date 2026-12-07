@@ -1,48 +1,32 @@
-"""比例换算与尺寸合规。尺寸界限来自 m0-verify 实测：
+from .image_models import (
+    MAX_COUNT,
+    SIZE_PROFILES,
+    get_default_model,
+    placeholder_dimensions,
+    size_for_legacy_ratio,
+)
 
-- 宽和高都要能被 16 整除
-- 最长边不超过 3840
-- 768x768 被拒（低于最小像素预算），896x896 可以
-- 3840x2160 和 2880x2880 可以，3072x3072 被拒
-"""
-
+_PROFILE = SIZE_PROFILES["flexible_v1"]
 RATIO_SIZES = {
-    "1:1": (1024, 1024),
-    "3:2": (1536, 1024),
-    "2:3": (1024, 1536),
-    "4:3": (1536, 1152),
-    "3:4": (1152, 1536),
-    "16:9": (1792, 1008),
-    "9:16": (1008, 1792),
+    ratio: placeholder_dimensions(sizes[0])
+    for ratio, sizes in _PROFILE["ratios"].items()
 }
-
-RATIOS = list(RATIO_SIZES.keys()) + ["auto"]
+RATIOS = list(RATIO_SIZES) + ["auto"]
 QUALITIES = ["auto", "low", "medium", "high"]
-MAX_COUNT = 4
-
-MAX_EDGE = 3840
-MIN_PIXELS = 896 * 896
-MAX_PIXELS = 2880 * 2880
+MAX_EDGE = _PROFILE["max_edge"]
+MIN_PIXELS = _PROFILE["min_pixels"]
+MAX_PIXELS = _PROFILE["max_pixels"]
 
 
 def size_for_ratio(ratio: str) -> str:
-    if ratio == "auto":
-        return "auto"
-    if ratio not in RATIO_SIZES:
-        raise ValueError(f"不支持的比例: {ratio}")
-    w, h = RATIO_SIZES[ratio]
-    return f"{w}x{h}"
+    return size_for_legacy_ratio(get_default_model(), ratio)
 
 
 def placeholder_size(ratio: str) -> tuple[int, int]:
-    """占位框尺寸。自动比例先按 1:1 画，拿到结果后按返回尺寸调整。"""
-    if ratio == "auto":
-        return RATIO_SIZES["1:1"]
-    return RATIO_SIZES[ratio]
+    return RATIO_SIZES["1:1"] if ratio == "auto" else RATIO_SIZES[ratio]
 
 
 def fit_size(width: int, height: int) -> tuple[int, int]:
-    """把任意尺寸调整到图像接口接受的合规尺寸（用于上传图改图前预处理）。"""
     if width <= 0 or height <= 0:
         raise ValueError("图片尺寸无效")
     w, h = float(width), float(height)

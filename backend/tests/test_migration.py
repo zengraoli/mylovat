@@ -79,7 +79,7 @@ def test_v02_to_v03_group_migration_backup_and_idempotency(tmp_path, monkeypatch
 
     db.init_db()
     assert db.query_one("SELECT group_id FROM items WHERE id='i2'")["group_id"] is None
-    assert db.get_db().execute("PRAGMA user_version").fetchone()[0] == 3
+    assert db.get_db().execute("PRAGMA user_version").fetchone()[0] == 4
     backups = list((data_dir / "backups").glob("app-v03-*.db"))
     assert len(backups) == 1
     with sqlite3.connect(backups[0]) as backup:
@@ -88,4 +88,42 @@ def test_v02_to_v03_group_migration_backup_and_idempotency(tmp_path, monkeypatch
     db.init_db()
     assert len(list((data_dir / "backups").glob("app-v03-*.db"))) == 1
     assert db.query_one("SELECT COUNT(*) AS n FROM items")["n"] == 1
+    db.close_db()
+
+
+
+def test_v03_to_v04_image_settings_backup_and_idempotency(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    monkeypatch.setattr(Config, "DATA_DIR", data_dir)
+    db.close_db()
+    conn = sqlite3.connect(data_dir / "app.db")
+    conn.executescript(db.SCHEMA)
+    conn.execute("ALTER TABLE projects DROP COLUMN image_settings")
+    conn.execute("PRAGMA user_version=3")
+    ts = "2026-01-01T00:00:00+00:00"
+    conn.execute(
+        "INSERT INTO projects (id, name, ask_count, active_page_id, created_at, updated_at) VALUES ('p3', 'v03', 0, 'page3', ?, ?)",
+        (ts, ts),
+    )
+    conn.execute(
+        "INSERT INTO pages (id, project_id, name, position, created_at, updated_at) VALUES ('page3', 'p3', '页面 1', 1, ?, ?)",
+        (ts, ts),
+    )
+    conn.commit()
+    conn.close()
+
+    db.init_db()
+    settings = db.loads(db.query_one("SELECT image_settings FROM projects WHERE id='p3'")["image_settings"], {})
+    assert settings["model"] == "gpt-image-2.6-sunburst"
+    assert settings["size"] == "1024x1024" and settings["complexity"] == "high"
+    assert db.get_db().execute("PRAGMA user_version").fetchone()[0] == 4
+    backups = list((data_dir / "backups").glob("app-v03-*.db"))
+    assert len(backups) == 1
+    with sqlite3.connect(backups[0]) as backup:
+        assert backup.execute("SELECT id FROM projects").fetchone()[0] == "p3"
+        assert "image_settings" not in {row[1] for row in backup.execute("PRAGMA table_info(projects)")}
+    db.init_db()
+    assert len(list((data_dir / "backups").glob("app-v03-*.db"))) == 1
+    assert db.query_one("SELECT image_settings FROM projects WHERE id='p3'")["image_settings"] == db.dumps(settings)
     db.close_db()

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { HistoryStack } from './history'
 import type { CanvasItem, CanvasPage, Project } from './types'
+import { TEST_CAPABILITIES, TEST_PROJECT, TEST_SETTINGS } from './test/fixtures'
 
 vi.mock('./api', () => ({
   api: {
@@ -10,6 +11,8 @@ vi.mock('./api', () => ({
     batchUpdateItems: vi.fn().mockResolvedValue({ items: [] }),
     restoreItem: vi.fn().mockResolvedValue({}),
     deleteItem: vi.fn().mockResolvedValue({}),
+    updateImageSettings: vi.fn().mockImplementation((pid, patch) => Promise.resolve({ image_settings: { ...patch }, quality_reset: false })),
+    generate: vi.fn().mockResolvedValue({}),
   },
 }))
 
@@ -93,5 +96,103 @@ describe('多页面前端状态', () => {
     expect(useStore.getState().references).toEqual([])
     expect(useStore.getState().itemsByPage.page1).toHaveLength(1)
     expect(useStore.getState().itemsByPage.page2).toHaveLength(1)
+  })
+})
+
+
+describe('v0.4 项目草稿与画同款', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useStore.setState({
+      project: TEST_PROJECT, capabilities: TEST_CAPABILITIES, activePageId: 'page1',
+      composerDrafts: {}, chatRefIds: [], draft: null, toasts: [],
+    })
+  })
+
+  it('模式与提示词按项目隔离，切换 mode 不影响 Agent 状态', () => {
+    useStore.setState({ agentRunning: true })
+    useStore.getState().setComposerText('项目一提示词')
+    useStore.getState().setGenerationMode('image')
+    useStore.getState().setComposerCount(3)
+    useStore.setState({ project: { ...TEST_PROJECT, id: 'p2' } })
+    useStore.getState().setComposerText('项目二提示词')
+    expect(useStore.getState().composerDrafts.p2).toEqual({ mode: 'agent', prompt: '项目二提示词', n: 1 })
+    useStore.setState({ project: TEST_PROJECT })
+    expect(useStore.getState().composerDrafts.p1).toEqual({ mode: 'image', prompt: '项目一提示词', n: 3 })
+    expect(useStore.getState().agentRunning).toBe(true)
+  })
+
+  it('画同款完整回填并切到图像，不自动生成；历史缺字段有提示', async () => {
+    const generated = {
+      ...item('source', 'page1'),
+      asset: {
+        id: 'a-generated', name: '海报', width: 1536, height: 864, source: 'generated', prompt: '原始海报',
+        params: {
+          model: 'gpt-image-2.6-flare', requested_quality: 'low', quality: 'high', requested_size: '1536x864',
+          ratio: '16:9', complexity: 'medium', n: 2, reference_asset_ids: ['ref1', 'ref2'],
+        },
+        parent_asset_id: null, url: '', download_url: '', created_at: '',
+      },
+    } as CanvasItem
+    vi.mocked(api.updateImageSettings).mockResolvedValue({ image_settings: {
+      model: 'gpt-image-2.6-flare', quality: 'low', complexity: 'medium', ratio: '16:9', size: '1536x864',
+    }, quality_reset: false })
+    const missing = await useStore.getState().reuseItem(generated)
+    expect(missing).toBe(false)
+    expect(useStore.getState().composerDrafts.p1).toEqual({ mode: 'image', prompt: '原始海报', n: 2 })
+    expect(useStore.getState().chatRefIds).toEqual(['ref1', 'ref2'])
+    expect(useStore.getState().project?.image_settings?.model).toBe('gpt-image-2.6-flare')
+    expect(api.generate).not.toHaveBeenCalled()
+
+    vi.mocked(api.updateImageSettings).mockImplementation((pid, patch) => Promise.resolve({
+      image_settings: { ...TEST_SETTINGS, ...patch }, quality_reset: false,
+    }))
+    const historical = {
+      ...item('old', 'page1'),
+      asset: { ...generated.asset!, params: {}, parent_asset_id: 'parent-1', prompt: '旧提示词' },
+    } as CanvasItem
+    expect(await useStore.getState().reuseItem(historical)).toBe(true)
+    expect(useStore.getState().composerDrafts.p1.mode).toBe('image')
+    expect(useStore.getState().chatRefIds).toEqual(['parent-1'])
+    expect(api.generate).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('项目设置并发保存', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useStore.setState({ project: TEST_PROJECT, capabilities: TEST_CAPABILITIES, toasts: [] })
+  })
+
+  it('按项目串行发送，旧响应后返回也不能覆盖新质量', async () => {
+    let resolveFirst!: (value: any) => void
+    let resolveSecond!: (value: any) => void
+    vi.mocked(api.updateImageSettings)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve }))
+
+    const first = useStore.getState().updateImageSettings({ model: 'gpt-image-2.6-flare' })
+    const second = useStore.getState().updateImageSettings({ quality: 'low' })
+    await Promise.resolve()
+    expect(api.updateImageSettings).toHaveBeenCalledTimes(1)
+    expect(useStore.getState().project?.image_settings?.quality).toBe('low')
+
+    resolveFirst({
+      image_settings: { model: 'gpt-image-2.6-flare', quality: 'auto', complexity: 'high', ratio: '1:1', size: '1024x1024' },
+      quality_reset: false,
+    })
+    await first
+    await Promise.resolve()
+    expect(useStore.getState().project?.image_settings?.quality).toBe('low')
+    expect(api.updateImageSettings).toHaveBeenCalledTimes(2)
+
+    resolveSecond({
+      image_settings: { model: 'gpt-image-2.6-flare', quality: 'low', complexity: 'high', ratio: '1:1', size: '1024x1024' },
+      quality_reset: false,
+    })
+    await second
+    expect(useStore.getState().project?.image_settings).toMatchObject({ model: 'gpt-image-2.6-flare', quality: 'low' })
+    expect(vi.mocked(api.updateImageSettings).mock.calls[1][1]).toMatchObject({ model: 'gpt-image-2.6-flare', quality: 'low' })
   })
 })

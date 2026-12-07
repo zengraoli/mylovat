@@ -1,7 +1,76 @@
+export type ImageQuality = 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+export type ImageComplexity = 'low' | 'medium' | 'high'
+export type GenerationMode = 'agent' | 'image'
+
+export interface ImageSettings {
+  model: string
+  quality: ImageQuality
+  complexity: ImageComplexity | null
+  ratio: string
+  size: string
+}
+
+export interface ImageModel {
+  label: string
+  description: string
+  status: 'active' | 'deprecated'
+  qualities: ImageQuality[]
+  default_quality: ImageQuality
+  complexities: ImageComplexity[]
+  api_default_complexity: ImageComplexity | null
+  size_profile: string
+  supports_generate: boolean
+  supports_edit: boolean
+  supports_transparent: boolean
+  transparent_preview?: boolean
+}
+
+export interface SizeProfile {
+  multiple: number
+  min_pixels: number
+  max_pixels: number
+  max_edge: number
+  min_aspect: number
+  max_aspect: number
+  experimental_above: Record<string, [number, number]>
+  ratios: Record<string, string[]>
+}
+
+export interface ImageCapabilities {
+  version: number
+  default_model: string
+  quality_labels: Record<string, string>
+  complexity_labels: Record<string, string>
+  models: Record<string, ImageModel>
+  size_profiles: Record<string, SizeProfile>
+  max_count: number
+}
+
+export interface CostEstimate {
+  estimable: boolean
+  currency?: 'USD'
+  min?: string
+  max?: string
+  output_tokens_min?: number
+  output_tokens_max?: number
+  basis: 'output_only'
+  pricing_version: string
+  source: string
+}
+
+export interface ImageUsage {
+  input_tokens?: number
+  output_tokens?: number
+  total_tokens?: number
+  input_tokens_details?: Record<string, number>
+  output_tokens_details?: Record<string, number>
+}
+
 export interface Project {
   id: string
   name: string
   active_page_id: string
+  image_settings?: ImageSettings
   page_count?: number
   reference_count?: number
   thumbnail_url?: string | null
@@ -78,15 +147,18 @@ export interface CanvasItem {
   error: string | null
   payload: {
     prompt?: string
+    model?: string
+    size?: string
     ratio?: string
-    quality?: string
+    quality?: ImageQuality
+    complexity?: ImageComplexity | null
     n?: number
     reference_asset_ids?: string[]
     reference_notes?: Record<string, string>
     estimated_seconds?: number
     moderation?: boolean
     origin?: 'direct' | 'agent'
-    tool?: 'quick' | 'expand' | 'remove_bg' | 'erase'
+    tool?: 'quick' | 'expand' | 'remove_bg' | 'erase' | 'enhance_model'
     instruction?: string
     source_item_id?: string
     blur_asset_id?: string
@@ -116,6 +188,7 @@ export interface Message {
   content: {
     text?: string
     refs?: string[]
+    image_settings?: ImageSettings
     pkind?: 'thinking' | 'search' | 'generate'
     status?: 'running' | 'done' | 'failed' | 'waiting' | 'answered' | 'accepted'
     summary?: string
@@ -138,10 +211,8 @@ export interface Toast {
   text: string
 }
 
-export interface GenerateSettings {
+export interface GenerateSettings extends ImageSettings {
   prompt: string
-  ratio: string
-  quality: string
   n: number
   reference_asset_ids: string[]
 }
@@ -152,10 +223,8 @@ export interface CanvasView {
   scale: number
 }
 
-export const RATIOS = ['1:1', '3:4', '4:3', '2:3', '3:2', '9:16', '16:9', 'auto']
-export const QUALITIES = [
-  { value: 'auto', label: '自动' },
-  { value: 'low', label: '低' },
-  { value: 'medium', label: '中' },
-  { value: 'high', label: '高' },
-]
+export interface ComposerDraft {
+  mode: GenerationMode
+  prompt: string
+  n: number
+}

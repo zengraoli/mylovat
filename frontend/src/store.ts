@@ -2,7 +2,8 @@ import { create } from 'zustand'
 import { api } from './api'
 import { HistoryStack } from './history'
 import { expandSelectionForGroups } from './lib/canvasSelection'
-import type { CanvasItem, CanvasPage, CanvasView, GenerateSettings, GenerationJob, Message, Project, ProjectReference, Toast } from './types'
+import { EMPTY_IMAGE_SETTINGS, profileFor, settingsForModel, validateImageSize } from './lib/imageSettings'
+import type { CanvasItem, CanvasPage, CanvasView, ComposerDraft, GenerateSettings, GenerationJob, GenerationMode, ImageCapabilities, ImageSettings, Message, Project, ProjectReference, Toast } from './types'
 
 export interface Draft extends GenerateSettings {
   x: number
@@ -14,6 +15,8 @@ export interface Draft extends GenerateSettings {
 
 let eventSource: EventSource | null = null
 let toastSeq = 1
+const imageSettingsSaveQueues = new Map<string, Promise<void>>()
+const imageSettingsRequestVersions = new Map<string, number>()
 
 interface AppState {
   project: Project | null
@@ -31,7 +34,18 @@ interface AppState {
   toasts: Toast[]
   draft: Draft | null
   histories: Record<string, HistoryStack>
+  capabilities: ImageCapabilities | null
+  capabilitiesError: string | null
+  imageSizeError: string | null
+  composerDrafts: Record<string, ComposerDraft>
   load: (pid: string) => Promise<void>
+  updateImageSettings: (patch: Partial<ImageSettings>) => Promise<ImageSettings | null>
+  setImageSizeError: (message: string | null) => void
+  setComposerText: (text: string) => void
+  setComposerCount: (n: number) => void
+  setGenerationMode: (mode: GenerationMode) => void
+  setChatRefs: (assetIds: string[]) => void
+  reuseItem: (item: CanvasItem) => Promise<boolean>
   connect: (pid: string) => void
   disconnect: () => void
   switchPage: (pageId: string) => Promise<void>
@@ -69,6 +83,19 @@ function sortedItems(items: CanvasItem[]) {
   return [...items].sort((a, b) => a.z - b.z)
 }
 
+export function defaultImageSettings(capabilities: ImageCapabilities | null): ImageSettings {
+  const modelId = capabilities?.default_model || ''
+  const model = capabilities?.models[modelId]
+  const profile = model ? profileFor(capabilities, modelId) : null
+  return {
+    model: modelId,
+    quality: model?.default_quality || 'auto',
+    complexity: model?.api_default_complexity || null,
+    ratio: '1:1',
+    size: profile?.ratios['1:1']?.[0] || 'auto',
+  }
+}
+
 export const useStore = create<AppState>((set, get) => ({
   project: null,
   pages: [],
@@ -85,11 +112,24 @@ export const useStore = create<AppState>((set, get) => ({
   toasts: [],
   draft: null,
   histories: {},
+  capabilities: null,
+  capabilitiesError: null,
+  imageSizeError: null,
+  composerDrafts: {},
 
   load: async (pid) => {
     const state = await api.getState(pid)
+    let capabilities: ImageCapabilities | null = null
+    let capabilitiesError: string | null = null
+    try {
+      capabilities = await api.getImageModels()
+      if (!Object.keys(capabilities.models || {}).length) throw new Error('图像模型能力为空')
+    } catch (error: any) {
+      capabilitiesError = error?.message || '图像模型能力加载失败'
+    }
+    const fallback = defaultImageSettings(capabilities)
     set({
-      project: state.project,
+      project: { ...state.project, image_settings: state.project.image_settings || fallback },
       pages: state.pages,
       activePageId: state.active_page_id,
       itemsByPage: { [state.active_page_id]: state.items },
@@ -103,6 +143,13 @@ export const useStore = create<AppState>((set, get) => ({
       chatRefIds: [],
       draft: null,
       histories: {},
+      capabilities,
+      capabilitiesError,
+      imageSizeError: null,
+      composerDrafts: {
+        ...get().composerDrafts,
+        [pid]: get().composerDrafts[pid] || { mode: 'agent', prompt: '', n: 1 },
+      },
     })
   },
 
@@ -112,6 +159,7 @@ export const useStore = create<AppState>((set, get) => ({
     const onItem = (event: MessageEvent) => {
       const item = JSON.parse(event.data) as CanvasItem
       if (item.status === 'failed' && item.payload?.origin === 'direct' && item.payload?.moderation && !item.payload?.tool) {
+        const settings = get().project?.image_settings || EMPTY_IMAGE_SETTINGS
         set({
           draft: {
             x: item.x,
@@ -119,9 +167,13 @@ export const useStore = create<AppState>((set, get) => ({
             width: item.width,
             height: item.height,
             page_id: item.page_id,
+            ...settings,
             prompt: item.payload.prompt || '',
+            model: item.payload.model || settings.model,
+            size: item.payload.size || settings.size,
             ratio: item.payload.ratio || 'auto',
             quality: item.payload.quality || 'auto',
+            complexity: item.payload.complexity ?? settings.complexity,
             n: item.payload.n || 1,
             reference_asset_ids: item.payload.reference_asset_ids || [],
           },
@@ -340,6 +392,113 @@ export const useStore = create<AppState>((set, get) => ({
   addChatRef: (assetId) => set((state) => (state.chatRefIds.includes(assetId) ? {} : { chatRefIds: [...state.chatRefIds, assetId] })),
   removeChatRef: (assetId) => set((state) => ({ chatRefIds: state.chatRefIds.filter((id) => id !== assetId) })),
   setDraft: (draft) => set({ draft }),
+
+  updateImageSettings: async (patch) => {
+    const project = get().project
+    if (!project) return null
+    const pid = project.id
+    const previous = project.image_settings || defaultImageSettings(get().capabilities)
+    let next = { ...previous, ...patch }
+    let qualityReset = false
+    if (patch.model && patch.model !== previous.model && get().capabilities) {
+      const derived = settingsForModel(previous, patch.model, get().capabilities!)
+      next = derived.settings
+      qualityReset = derived.qualityReset
+    }
+    if (patch.size) {
+      const error = validateImageSize(next.size, profileFor(get().capabilities, next.model))
+      if (error) {
+        set({ imageSizeError: error })
+        return null
+      }
+    }
+    set((state) => ({
+      project: state.project?.id === pid ? { ...state.project, image_settings: next } : state.project,
+      imageSizeError: null,
+    }))
+    if (qualityReset) get().toast('该模型不支持原质量，已改为自动')
+    const version = (imageSettingsRequestVersions.get(pid) || 0) + 1
+    imageSettingsRequestVersions.set(pid, version)
+    const isCurrent = () => imageSettingsRequestVersions.get(pid) === version
+    const save = async (): Promise<ImageSettings | null> => {
+      try {
+        const response = await api.updateImageSettings(pid, next)
+        if (isCurrent()) {
+          if (response.quality_reset && !qualityReset) get().toast('该模型不支持原质量，已改为自动')
+          set((state) => ({
+            project: state.project?.id === pid ? { ...state.project, image_settings: response.image_settings } : state.project,
+          }))
+          return response.image_settings
+        }
+        return get().project?.id === pid ? get().project?.image_settings || next : next
+      } catch (error: any) {
+        if (!isCurrent()) return get().project?.id === pid ? get().project?.image_settings || next : next
+        let serverSettings = previous
+        try {
+          serverSettings = (await api.getImageSettings(pid)).image_settings
+        } catch {}
+        if (isCurrent()) {
+          set((state) => ({
+            project: state.project?.id === pid ? { ...state.project, image_settings: serverSettings } : state.project,
+          }))
+        }
+        get().toast(error?.message || '项目图像设置保存失败')
+        return null
+      }
+    }
+    const result = (imageSettingsSaveQueues.get(pid) || Promise.resolve()).then(save, save)
+    imageSettingsSaveQueues.set(pid, result.then(() => undefined))
+    return result
+  },
+  setImageSizeError: (imageSizeError) => set({ imageSizeError }),
+  setComposerText: (prompt) => {
+    const pid = get().project?.id
+    if (!pid) return
+    set((state) => ({
+      composerDrafts: { ...state.composerDrafts, [pid]: { ...(state.composerDrafts[pid] || { mode: 'agent', n: 1 }), prompt } },
+    }))
+  },
+  setComposerCount: (n) => {
+    const pid = get().project?.id
+    if (!pid) return
+    set((state) => ({
+      composerDrafts: { ...state.composerDrafts, [pid]: { ...(state.composerDrafts[pid] || { mode: 'agent', prompt: '' }), n } },
+    }))
+  },
+  setGenerationMode: (mode) => {
+    const pid = get().project?.id
+    if (!pid) return
+    set((state) => ({
+      composerDrafts: { ...state.composerDrafts, [pid]: { ...(state.composerDrafts[pid] || { prompt: '', n: 1 }), mode } },
+    }))
+  },
+  setChatRefs: (chatRefIds) => set({ chatRefIds: Array.from(new Set(chatRefIds)) }),
+  reuseItem: async (item) => {
+    const project = get().project
+    const asset = item.asset
+    if (!project || !asset) return false
+    const params = asset.params || {}
+    const current = project.image_settings || defaultImageSettings(get().capabilities)
+    const patch: Partial<ImageSettings> = {}
+    if (typeof params.model === 'string' && get().capabilities?.models[params.model]) patch.model = params.model
+    if (typeof (params.requested_quality ?? params.quality) === 'string') patch.quality = params.requested_quality ?? params.quality
+    const requestedSize = params.requested_size ?? params.size
+    if (typeof requestedSize === 'string') patch.size = requestedSize
+    if (typeof params.ratio === 'string') patch.ratio = params.ratio
+    if (Object.prototype.hasOwnProperty.call(params, 'complexity')) patch.complexity = params.complexity
+    const settings = Object.keys(patch).length ? await get().updateImageSettings(patch) : current
+    if (!settings) return false
+    const pid = project.id
+    const count = typeof params.n === 'number' ? Math.max(1, Math.min(4, params.n)) : 1
+    set((state) => ({
+      composerDrafts: { ...state.composerDrafts, [pid]: { mode: 'image', prompt: asset.prompt || '', n: count } },
+      chatRefIds: Array.from(new Set([
+        ...(Array.isArray(params.reference_asset_ids) ? params.reference_asset_ids : asset.parent_asset_id ? [asset.parent_asset_id] : []),
+      ])),
+      draft: null,
+    }))
+    return !params.model || !requestedSize || !(params.requested_quality ?? params.quality)
+  },
 
   loadReferences: async () => {
     const project = get().project

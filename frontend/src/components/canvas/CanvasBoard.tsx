@@ -3,8 +3,9 @@ import { Group, Image as KImage, Layer, Rect, Stage, Text, Transformer } from 'r
 import Konva from 'konva'
 import { Hand, ImagePlus, Maximize, Minus, MousePointer2, Plus, Redo2, Sparkles, Undo2, Upload } from 'lucide-react'
 import { api } from '@/api'
-import { useStore, type Draft } from '@/store'
-import type { CanvasItem, CanvasView } from '@/types'
+import { defaultImageSettings, useStore, type Draft } from '@/store'
+import type { CanvasItem, CanvasView, ImageSettings } from '@/types'
+import { placeholderDimensions } from '@/lib/imageSettings'
 import { middlePanView, wheelView } from '@/lib/canvasGestures'
 import { expandSelectionForGroups, idsInMarquee, isEditableTarget, itemsInSelectionOrder, normalizeMarquee, type Point } from '@/lib/canvasSelection'
 import { DEFAULT_ADJUST, type AdjustSettings } from '@/lib/imageAdjust'
@@ -18,16 +19,6 @@ import SelectionTools, { type EditMode } from './SelectionTools'
 import MultiSelectionTools from './MultiSelectionTools'
 import CenteredFloatingPanel from './CenteredFloatingPanel'
 import ImageInfoCard from './ImageInfoCard'
-
-const RATIO_SIZES: Record<string, [number, number]> = {
-  '1:1': [1024, 1024],
-  '3:2': [1536, 1024],
-  '2:3': [1024, 1536],
-  '4:3': [1536, 1152],
-  '3:4': [1152, 1536],
-  '16:9': [1792, 1008],
-  '9:16': [1008, 1792],
-}
 
 type Tool = 'select' | 'pan' | 'generate'
 
@@ -117,6 +108,11 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
   const undo = useStore((s) => s.undo)
   const redo = useStore((s) => s.redo)
   const toast = useStore((s) => s.toast)
+  const project = useStore((s) => s.project)
+  const capabilities = useStore((s) => s.capabilities)
+  const updateImageSettings = useStore((s) => s.updateImageSettings)
+  const reuseItem = useStore((s) => s.reuseItem)
+  const imageSettings = project?.image_settings || defaultImageSettings(capabilities)
 
   const [tool, setTool] = useState<Tool>('select')
   const [isMiddlePanning, setIsMiddlePanning] = useState(false)
@@ -214,6 +210,12 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     marqueeRef.current = null
     setMarquee(null)
   }, [pageId])
+
+  useEffect(() => {
+    if (!draft || !project?.image_settings) return
+    const [width, height] = placeholderDimensions(project.image_settings.size)
+    setDraft({ ...draft, ...project.image_settings, width, height })
+  }, [project?.image_settings])
 
   useEffect(() => {
     if (!fittedRef.current && size.w > 0) {
@@ -550,9 +552,9 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     }
   }
 
-  const placeDraft = (wx: number, wy: number, ratio = '1:1') => {
-    const [w, h] = RATIO_SIZES[ratio] || RATIO_SIZES['1:1']
-    setDraft({ x: wx - w / 2, y: wy - h / 2, width: w, height: h, page_id: pageId, prompt: '', ratio, quality: 'auto', n: 1, reference_asset_ids: [] })
+  const placeDraft = (wx: number, wy: number) => {
+    const [w, h] = placeholderDimensions(imageSettings.size)
+    setDraft({ x: wx - w / 2, y: wy - h / 2, width: w, height: h, page_id: pageId, prompt: '', ...imageSettings, n: 1, reference_asset_ids: [] })
   }
 
   const finishMarquee = useCallback(() => {
@@ -632,22 +634,10 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
 
   const onSameStyle = (item: CanvasItem) => {
     if (!item.asset) return
-    const params = item.asset.params || {}
-    const ratio = params.ratio && RATIO_SIZES[params.ratio] ? params.ratio : 'auto'
-    const [w, h] = RATIO_SIZES[ratio] || [item.width, item.height]
-    setDraft({
-      x: item.x + item.width + 40,
-      y: item.y,
-      width: w,
-      height: h,
-      page_id: pageId,
-      prompt: item.asset.prompt || '',
-      ratio,
-      quality: params.quality || 'auto',
-      n: Math.min(4, params.n || 1),
-      reference_asset_ids: [],
-    })
-    setSelection([], pageId)
+    reuseItem(item).then((missingFields) => {
+      if (missingFields) toast('历史图片缺少部分生成参数，未记录项沿用当前设置')
+      document.getElementById('composer-input')?.focus()
+    }).catch((error) => toast(error.message))
   }
 
   const applyCrop = () => {
@@ -782,7 +772,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
                 height={draft.height}
                 align="center"
                 verticalAlign="middle"
-                text={`出图占位框\n${draft.ratio === 'auto' ? '自动比例' : draft.ratio}`}
+                text={`出图占位框\n${draft.size === 'auto' ? '自动尺寸（结果返回后调整）' : `${draft.width}×${draft.height}`}`}
                 fontSize={20 / view.scale}
                 fill="#7F8C99"
                 listening={false}
@@ -895,7 +885,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
 
       {infoItem && (
         <div className="absolute z-30" style={{ left: Math.max(8, w2s(infoItem.x, infoItem.y).x), top: Math.max(8, w2s(infoItem.x, infoItem.y).y + infoItem.height * view.scale + 36) }}>
-          <ImageInfoCard item={infoItem} onClose={() => setInfoId(null)} />
+          <ImageInfoCard item={infoItem} onClose={() => setInfoId(null)} onSame={() => onSameStyle(infoItem)} />
         </div>
       )}
 
@@ -903,19 +893,20 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
         <>
           <div
             className="absolute z-20"
-            style={{ left: Math.min(draftScreen.x, size.w - 340), top: Math.min(draftScreen.y + draft.height * view.scale + 12, size.h - 320) }}
+            style={{ left: Math.max(8, Math.min(draftScreen.x, size.w - 372)), top: Math.max(8, Math.min(draftScreen.y + draft.height * view.scale + 12, size.h - 320)) }}
           >
             <GeneratePanel
               projectId={projectId}
               pageId={pageId}
               draft={draft}
               onChange={(d) => {
-                if (d.ratio !== draft.ratio) {
-                  const [w, h] = RATIO_SIZES[d.ratio] || RATIO_SIZES['1:1']
-                  setDraft({ ...d, width: w, height: h })
-                } else {
-                  setDraft(d)
+                const patch: Partial<ImageSettings> = {}
+                for (const key of ['model', 'size', 'ratio', 'quality', 'complexity'] as const) {
+                  if (d[key] !== draft[key]) patch[key] = d[key] as never
                 }
+                if (Object.keys(patch).length) updateImageSettings(patch)
+                const [width, height] = placeholderDimensions(d.size)
+                setDraft({ ...d, width, height })
               }}
               onClose={() => setDraft(null)}
               onPickFromCanvas={() => setPickRef(true)}
@@ -947,10 +938,14 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
                       width: item.width,
                       height: item.height,
                       page_id: pageId,
+                      ...imageSettings,
                       prompt: item.payload.prompt || '',
+                      model: item.payload.model || imageSettings.model,
+                      size: item.payload.size || imageSettings.size,
                       ratio: item.payload.ratio || 'auto',
                       quality: item.payload.quality || 'auto',
-                      n: 1,
+                      complexity: item.payload.complexity ?? imageSettings.complexity,
+                      n: item.payload.n || 1,
                       reference_asset_ids: item.payload.reference_asset_ids || [],
                     })
                     api.deleteItem(item.id).catch(() => {})

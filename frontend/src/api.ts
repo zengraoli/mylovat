@@ -1,5 +1,4 @@
-import { QUALITIES } from './types'
-import type { CanvasItem, CanvasPage, GenerateSettings, GenerationJob, Message, Project, ProjectReference } from './types'
+import type { CanvasItem, CanvasPage, CostEstimate, GenerateSettings, GenerationJob, ImageCapabilities, ImageComplexity, ImageQuality, ImageSettings, Message, Project, ProjectReference } from './types'
 
 async function req<T>(url: string, options?: RequestInit): Promise<T> {
   const resp = await fetch(url, options)
@@ -43,6 +42,12 @@ export const api = {
   renameProject: (id: string, name: string) => req<Project>(`/api/projects/${id}`, json('PATCH', { name })),
   deleteProject: (id: string) => req(`/api/projects/${id}`, json('DELETE')),
   getState: (id: string) => req<ProjectState>(`/api/projects/${id}/state`),
+  getImageModels: () => req<ImageCapabilities>('/api/image-models'),
+  getImageSettings: (pid: string) => req<{ image_settings: ImageSettings }>(`/api/projects/${pid}/image-settings`),
+  updateImageSettings: (pid: string, settings: Partial<ImageSettings>) =>
+    req<{ image_settings: ImageSettings; quality_reset: boolean }>(`/api/projects/${pid}/image-settings`, json('PATCH', settings)),
+  estimateImageCost: (settings: ImageSettings & { n: number; operation?: string }) =>
+    req<CostEstimate>('/api/image-cost/estimate', json('POST', settings)),
   createPage: (pid: string) => req<{ page: CanvasPage; active_page_id: string }>(`/api/projects/${pid}/pages`, json('POST')),
   renamePage: (pageId: string, name: string) => req<CanvasPage>(`/api/pages/${pageId}`, json('PATCH', { name })),
   deletePage: (pageId: string) => req<{ active_page_id: string; pages: CanvasPage[]; project: Project }>(`/api/pages/${pageId}`, json('DELETE')),
@@ -87,19 +92,21 @@ export const api = {
   generate: (pid: string, settings: GenerateSettings & { x?: number; y?: number; page_id?: string }) =>
     req<{ job_id: string; item_ids: string[] }>(`/api/projects/${pid}/generate`, json('POST', settings)),
   retryItem: (id: string) => req(`/api/items/${id}/retry`, json('POST')),
-  editItem: (id: string, body: { tool: string; instruction?: string; ratio?: string; quality?: string }) =>
+  editItem: (id: string, body: { tool: string; instruction?: string; model?: string; size?: string; ratio?: string; quality?: ImageQuality; complexity?: ImageComplexity | null; reference_asset_ids?: string[] }) =>
     req<{ job_id: string; item_id: string }>(`/api/items/${id}/edit`, json('POST', body)),
   transformItem: (id: string, body: { op: string; x?: number; y?: number; w?: number; h?: number; brightness?: number; contrast?: number; saturation?: number; temperature?: number }) =>
     req<CanvasItem>(`/api/items/${id}/transform`, json('POST', body)),
-  eraseItem: (id: string, mask: Blob, quality = 'low') => {
-    if (!QUALITIES.some((option) => option.value === quality)) throw new Error('不支持的质量')
+  eraseItem: (id: string, mask: Blob, quality: ImageQuality = 'low', settings?: Partial<ImageSettings>) => {
     const form = new FormData()
     form.append('mask', mask, 'mask.png')
     form.append('quality', quality)
+    if (settings?.model) form.append('model', settings.model)
+    if (settings?.size) form.append('size', settings.size)
+    if (settings?.complexity) form.append('complexity', settings.complexity)
     return req<{ job_id: string; item_id: string }>(`/api/items/${id}/erase`, { method: 'POST', body: form })
   },
-  sendMessage: (pid: string, text: string, refAssetIds: string[], pageId?: string) =>
-    req(`/api/projects/${pid}/messages`, json('POST', { text, ref_asset_ids: refAssetIds, page_id: pageId })),
+  sendMessage: (pid: string, text: string, refAssetIds: string[], pageId?: string, imageSettings?: ImageSettings) =>
+    req(`/api/projects/${pid}/messages`, json('POST', { text, ref_asset_ids: refAssetIds, page_id: pageId, image_settings: imageSettings })),
   retryAgent: (pid: string, pageId?: string) =>
     req(`/api/projects/${pid}/retry`, json('POST', { page_id: pageId })),
   answerQuestions: (pid: string, messageId: string, answers: { question: string; answer: string }[], skipped = false) =>

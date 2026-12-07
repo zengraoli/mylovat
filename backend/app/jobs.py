@@ -1,6 +1,7 @@
 """出图和改图任务：ThreadPoolExecutor(max_workers=2)，状态先写库再推送。"""
 
 import base64
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -18,11 +19,23 @@ from .imaging import (
     save_png,
     to_png_bytes,
 )
+from .image_models import get_default_model, placeholder_dimensions, validate_size
+from .image_pricing import estimate_image_cost, public_usage
 from .openai_client import ModerationBlocked, OpenAIError
 from .progress import estimate_seconds
-from .sizes import RATIO_SIZES, placeholder_size, size_for_ratio
+from .sizes import size_for_ratio
 
 executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="image-job")
+logger = logging.getLogger(__name__)
+
+
+def _log_openai_failure(job, exc):
+    payload = db.loads(job["payload"], {})
+    logger.warning(
+        "图像任务失败，job_id=%s，kind=%s，model=%s，tool=%s，error_kind=%s，http_status=%s，error_code=%s",
+        job["id"], job["kind"], payload.get("model"), payload.get("tool") or "generate",
+        exc.kind, exc.status, exc.code,
+    )
 
 
 def get_client():
@@ -50,13 +63,33 @@ def set_job(job_id, status, error=None):
 def create_job(pid, kind, item_ids, payload, page_id=None, job_id=None):
     first_item = store.get_item(item_ids[0]) if item_ids else None
     page_id = page_id or (first_item["page_id"] if first_item else store.get_project(pid)["active_page_id"])
-    if kind == "generate":
-        width, height = placeholder_size(payload.get("ratio", "auto"))
-    elif payload.get("tool") == "expand":
-        width, height = RATIO_SIZES[payload["ratio"]]
-    else:
-        width, height = first_item["width"], first_item["height"]
-    payload = {**payload, "estimated_seconds": estimate_seconds(width, height, payload.get("quality", "auto"), kind)}
+    size = payload.get("size")
+    if not size:
+        if kind == "generate" or payload.get("tool") == "expand":
+            size = size_for_ratio(payload.get("ratio", "auto"))
+        else:
+            size = f"{round(first_item['width'])}x{round(first_item['height'])}"
+    width, height = placeholder_dimensions(size)
+    if "cost_estimate" not in payload:
+        try:
+            cost_estimate = estimate_image_cost(
+                payload.get("model") or get_default_model(),
+                payload.get("quality") or "auto",
+                size,
+                payload.get("complexity"),
+                payload.get("n") or 1,
+                operation=payload.get("tool") or "generate",
+            )
+            payload = {**payload, "cost_estimate": cost_estimate}
+        except ValueError:
+            pass
+    payload = {
+        **payload,
+        "estimated_seconds": estimate_seconds(
+            width, height, payload.get("quality", "auto"), kind,
+            model=payload.get("model"), complexity=payload.get("complexity"),
+        ),
+    }
     for iid in item_ids:
         item = store.get_item(iid)
         if item:
@@ -85,6 +118,7 @@ def _guard(fn, job_id):
     try:
         fn(job_id)
     except Exception as exc:  # 兜底：任何异常都要让任务和占位框进入失败态
+        logger.error("图像任务未捕获异常，job_id=%s，异常类型=%s", job_id, type(exc).__name__)
         job = db.query_one("SELECT * FROM jobs WHERE id=?", (job_id,))
         if job:
             _fail_items(job, "任务执行失败，请点击重试")
@@ -141,6 +175,7 @@ def run_generate(job_id):
     set_job(job_id, "running")
     try:
         client = get_client()
+        client.image_model = payload.get("model") or get_default_model()
         refs = payload.get("reference_asset_ids") or []
         ref_paths = []
         for aid in refs:
@@ -148,22 +183,39 @@ def run_generate(job_id):
             if a:
                 ref_paths.append(store.asset_path(a))
         model_prompt = prompt_with_reference_notes(payload["prompt"], refs, payload.get("reference_notes"))
+        requested_size = payload.get("size") or size_for_ratio(payload.get("ratio", "auto"))
         resp = client.generate_images(
             model_prompt,
-            size_for_ratio(payload.get("ratio", "auto")),
+            requested_size,
             payload.get("quality", "auto"),
             len(item_ids),
             reference_paths=ref_paths,
+            complexity=payload.get("complexity"),
         )
         data = resp.get("data", [])
-        actual = {"quality": resp.get("quality"), "size": resp.get("size"), "model": client.image_model}
+        usage = public_usage(resp.get("usage"))
         for i, iid in enumerate(item_ids):
             if i >= len(data):
                 store.delete_item(iid)
                 continue
-            asset = save_result_asset(pid, data[i]["b64_json"], "generated", payload["prompt"], {
-                **{k: payload.get(k) for k in ("ratio", "n")}, **actual,
-            })
+            params = {
+                "model": client.image_model,
+                "requested_size": requested_size,
+                "requested_quality": payload.get("quality", "auto"),
+                "size": resp.get("size") or requested_size,
+                "quality": resp.get("quality") or payload.get("quality", "auto"),
+                "ratio": payload.get("ratio"),
+                "n": payload.get("n") or len(item_ids),
+                "model_prompt": model_prompt,
+                "reference_asset_ids": refs,
+            }
+            if payload.get("complexity") is not None:
+                params["complexity"] = payload["complexity"]
+            if payload.get("cost_estimate"):
+                params["cost_estimate"] = payload["cost_estimate"]
+            if usage:
+                params["usage"] = usage
+            asset = save_result_asset(pid, data[i]["b64_json"], "generated", payload["prompt"], params)
             store.update_item(
                 iid, asset_id=asset["id"], width=asset["width"], height=asset["height"],
                 status="ready", error=None, name=_image_name(payload["prompt"], i),
@@ -171,20 +223,29 @@ def run_generate(job_id):
         set_job(job_id, "succeeded")
         reset_ask_count(pid)
     except ModerationBlocked as exc:
+        logger.info("图像任务被内容政策拒绝，job_id=%s，kind=%s", job_id, job["kind"])
         _fail_items(job, exc.user_message, moderation=True)
         set_job(job_id, "failed", "moderation_blocked")
         bus.publish(pid, "toast", {"type": "error", "text": exc.user_message})
     except OpenAIError as exc:
+        _log_openai_failure(job, exc)
         _fail_items(job, exc.user_message)
         set_job(job_id, "failed", exc.user_message)
         bus.publish(pid, "toast", {"type": "error", "text": exc.user_message})
     except OSError:
+        logger.error("图像任务图片保存失败，job_id=%s，kind=%s", job_id, job["kind"])
         _fail_items(job, "图片保存失败，请检查磁盘空间")
         set_job(job_id, "failed", "磁盘写入失败")
         bus.publish(pid, "toast", {"type": "error", "text": "图片保存失败，请检查磁盘空间"})
 
 
 QUICK_EDIT_SUFFIX = " Keep everything else exactly the same: layout, text, colors, and all other objects."
+ENHANCE_MODEL_PROMPT = (
+    "Upscale this image to the requested resolution. Keep the composition, every object, all text, all colors, "
+    "and their positions and proportions unchanged. Preserve facial identity, the focal plane and depth of field: "
+    "out-of-focus areas must remain out of focus. Do not add, remove, replace or redesign objects or text. "
+    "Only render cleaner edges and plausible finer detail where supported by the source image."
+)
 
 
 def build_edit_request(job, source_asset):
@@ -205,15 +266,16 @@ def build_edit_request(job, source_asset):
         cleanup.append(f.name)
         return f.name
 
+    requested_size = payload.get("size") or f"{w}x{h}"
+
     if tool == "quick":
         prompt = payload["instruction"] + QUICK_EDIT_SUFFIX
         path = write_temp(img)
-        return [path], prompt, f"{w}x{h}", "opaque", None, cleanup
+        return [path], prompt, requested_size, "opaque", None, cleanup
 
     if tool == "expand":
-        from .sizes import RATIO_SIZES
-
-        tw, th = RATIO_SIZES[payload["ratio"]]
+        normalized = validate_size(payload.get("model") or get_default_model(), requested_size)
+        tw, th = normalized["width"], normalized["height"]
         canvas = make_expand_canvas(img, tw, th)
         sides = expand_sides(img, tw, th)
         prompt = (
@@ -230,7 +292,13 @@ def build_edit_request(job, source_asset):
             "Do not redraw, move, resize, recolor or restyle the subject: it must stay at exactly the same position and size, pixel for pixel."
         )
         path = write_temp(img)
-        return [path], prompt, f"{w}x{h}", "transparent", "png", cleanup
+        return [path], prompt, requested_size, "transparent", "png", cleanup
+
+    if tool == "enhance_model":
+        validate_size(payload.get("model") or get_default_model(), requested_size)
+        background = "transparent" if "A" in img.getbands() else "opaque"
+        path = write_temp(img)
+        return [path], ENHANCE_MODEL_PROMPT, requested_size, background, "png", cleanup
 
     if tool == "erase":
         mask = open_image(store.masks_dir() / payload["mask_filename"]).convert("RGBA")
@@ -242,7 +310,7 @@ def build_edit_request(job, source_asset):
             "Remove only the content inside the transparent mask area and naturally reconstruct that region using its surroundings. "
             "Do not add new objects, text or borders. Keep every pixel outside the mask unchanged."
         )
-        return [path], prompt, f"{w}x{h}", "opaque", "png", cleanup
+        return [path], prompt, requested_size, "opaque", "png", cleanup
 
     raise ValueError(f"未知改图工具: {tool}")
 
@@ -264,17 +332,19 @@ def run_edit(job_id):
         if source_item["page_id"] != job["page_id"]:
             raise OpenAIError("原图与任务页面不一致，请重新选择图片")
         paths, prompt, size, background, fmt, cleanup = build_edit_request(job, source_asset)
-        edit_refs = payload.get("reference_asset_ids") or []
+        edit_refs = [] if payload["tool"] == "enhance_model" else payload.get("reference_asset_ids") or []
         for aid in edit_refs:
             a = store.get_asset(aid)
             if a:
                 paths.append(store.asset_path(a))
         prompt = prompt_with_reference_notes(prompt, edit_refs, payload.get("reference_notes"))
         client = get_client()
+        client.image_model = payload.get("model") or get_default_model()
         mask_path = cleanup[1] if payload["tool"] == "erase" else None
         resp = client.edit_images(
             prompt, paths, size, payload.get("quality") or "auto", 1,
             background=background, output_format=fmt, mask_path=mask_path,
+            complexity=payload.get("complexity"),
         )
         data = resp.get("data", [])
         if not data:
@@ -294,9 +364,29 @@ def run_edit(job_id):
             b64 = base64.b64encode(to_png_bytes(merged)).decode()
         else:
             b64 = data[0]["b64_json"]
-        asset = save_result_asset(pid, b64, "edited", payload.get("instruction") or payload["tool"], {
-            "tool": payload["tool"], "quality": resp.get("quality"), "size": resp.get("size"), "model": client.image_model,
-        }, parent_asset_id=source_asset["id"])
+        params = {
+            "tool": payload["tool"],
+            "model": client.image_model,
+            "requested_size": payload.get("size") or size,
+            "requested_quality": payload.get("quality") or "auto",
+            "quality": resp.get("quality") or payload.get("quality") or "auto",
+            "size": resp.get("size") or size,
+            "ratio": payload.get("ratio"),
+            "n": 1,
+            "model_prompt": prompt,
+            "reference_asset_ids": [source_asset["id"], *edit_refs],
+        }
+        if payload.get("complexity") is not None:
+            params["complexity"] = payload["complexity"]
+        if payload.get("cost_estimate"):
+            params["cost_estimate"] = payload["cost_estimate"]
+        usage = public_usage(resp.get("usage"))
+        if usage:
+            params["usage"] = usage
+        asset = save_result_asset(
+            pid, b64, "edited", payload.get("instruction") or prompt, params,
+            parent_asset_id=source_asset["id"],
+        )
         store.update_item(
             item_ids[0], asset_id=asset["id"], width=asset["width"], height=asset["height"],
             status="ready", error=None, name=f"{source_item['name'] or '图片'} · {TOOL_NAMES.get(payload['tool'], '改图')}",
@@ -305,14 +395,17 @@ def run_edit(job_id):
         succeeded = True
         reset_ask_count(pid)
     except ModerationBlocked as exc:
+        logger.info("图像任务被内容政策拒绝，job_id=%s，kind=%s", job_id, job["kind"])
         _fail_items(job, exc.user_message, moderation=True)
         set_job(job_id, "failed", "moderation_blocked")
         bus.publish(pid, "toast", {"type": "error", "text": exc.user_message})
     except OpenAIError as exc:
+        _log_openai_failure(job, exc)
         _fail_items(job, exc.user_message)
         set_job(job_id, "failed", exc.user_message)
         bus.publish(pid, "toast", {"type": "error", "text": exc.user_message})
     except OSError:
+        logger.error("图像任务图片保存失败，job_id=%s，kind=%s", job_id, job["kind"])
         _fail_items(job, "图片保存失败，请检查磁盘空间")
         set_job(job_id, "failed", "磁盘写入失败")
         bus.publish(pid, "toast", {"type": "error", "text": "图片保存失败，请检查磁盘空间"})
@@ -328,7 +421,7 @@ def run_edit(job_id):
             persistent_mask.unlink(missing_ok=True)
 
 
-TOOL_NAMES = {"quick": "快捷编辑", "expand": "扩图", "remove_bg": "去背景", "erase": "智能消除"}
+TOOL_NAMES = {"quick": "快捷编辑", "expand": "扩图", "remove_bg": "去背景", "erase": "智能消除", "enhance_model": "模型高清"}
 
 
 def reset_ask_count(pid):

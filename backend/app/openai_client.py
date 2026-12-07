@@ -12,6 +12,7 @@ import time
 import httpx
 
 from .config import Config
+from .image_models import get_default_model, get_model
 
 CONNECT_RETRIES = 4
 STATUS_RETRIES = 1
@@ -56,7 +57,8 @@ class OpenAIClient:
         self.api_key = Config.OPENAI_API_KEY if api_key is None else api_key
         self.base_url = (base_url or Config.OPENAI_BASE_URL).rstrip("/")
         self.text_model = text_model or Config.OPENAI_TEXT_MODEL
-        self.image_model = image_model or Config.OPENAI_IMAGE_MODEL
+        self.image_model = image_model or get_default_model()
+        get_model(self.image_model)
         proxy = Config.OPENAI_PROXY_URL if proxy is None else proxy
         timeout = httpx.Timeout(connect=15.0, read=180.0, write=180.0, pool=180.0)
         self._client = httpx.Client(
@@ -117,10 +119,13 @@ class OpenAIClient:
                 code=code,
             )
 
-    def generate_images(self, prompt, size, quality, n, reference_paths=None, background=None):
+    def generate_images(self, prompt, size, quality, n, reference_paths=None, background=None, complexity=None):
         """出图。无参考图走 generations，有参考图走 edits（image[] 多字段）。"""
         if reference_paths:
-            return self.edit_images(prompt, reference_paths, size, quality, n, background=background or "opaque")
+            return self.edit_images(
+                prompt, reference_paths, size, quality, n,
+                background=background or "opaque", complexity=complexity,
+            )
         body = {
             "model": self.image_model,
             "prompt": prompt,
@@ -128,11 +133,13 @@ class OpenAIClient:
             "quality": quality,
             "n": n,
         }
+        if complexity is not None:
+            body["complexity"] = complexity
         if background:
             body["background"] = background
         return self._request("POST", "/v1/images/generations", json_body=body).json()
 
-    def edit_images(self, prompt, image_paths, size, quality, n=1, background="opaque", output_format=None, mask_path=None):
+    def edit_images(self, prompt, image_paths, size, quality, n=1, background="opaque", output_format=None, mask_path=None, complexity=None):
         """改图；传入 mask_path 时只提交单张源图和选区，且禁止自动重试。"""
         data = {
             "model": self.image_model,
@@ -144,6 +151,8 @@ class OpenAIClient:
         }
         if output_format:
             data["output_format"] = output_format
+        if complexity is not None:
+            data["complexity"] = complexity
         handles = []
         try:
             if len(image_paths) == 1:
