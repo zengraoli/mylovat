@@ -27,23 +27,32 @@ export function rectsIntersect(a: Rect, b: Rect): boolean {
 
 export function idsInMarquee(items: CanvasItem[], rect: Rect): string[] {
   return items
-    .filter((item) => item.status === 'ready' && item.asset && rectsIntersect(item, rect))
+    .filter((item) => item.status === 'ready' && item.asset && !item.hidden && rectsIntersect(item, rect))
     .map((item) => item.id)
 }
 
-export function expandSelectionForGroups(items: CanvasItem[], ids: string[]): string[] {
+export function expandSelectionForGroups(items: CanvasItem[], ids: string[], includeHidden = false): string[] {
   const expanded = new Set(ids)
   const groups = new Set(
     items.filter((item) => expanded.has(item.id) && item.group_id).map((item) => item.group_id),
   )
   for (const item of items) {
-    if (item.status === 'ready' && item.asset && item.group_id && groups.has(item.group_id)) expanded.add(item.id)
+    if (item.status === 'ready' && item.asset && (includeHidden || !item.hidden) && item.group_id && groups.has(item.group_id)) expanded.add(item.id)
   }
   const result = Array.from(new Set(ids))
   for (const item of items) {
     if (expanded.has(item.id) && !result.includes(item.id)) result.push(item.id)
   }
   return result
+}
+
+export function selectionForImageDrag(items: CanvasItem[], selectedIds: string[], itemId: string): string[] {
+  return expandSelectionForGroups(items, selectedIds.includes(itemId) ? selectedIds : [itemId], true)
+}
+
+export function canMoveSelection(items: CanvasItem[], ids: string[]): boolean {
+  const selected = itemsInSelectionOrder(items, ids)
+  return selected.length > 0 && selected.length === new Set(ids).size && selected.every((item) => !item.locked && !item.hidden)
 }
 
 export function itemsInSelectionOrder(items: CanvasItem[], ids: string[]): CanvasItem[] {

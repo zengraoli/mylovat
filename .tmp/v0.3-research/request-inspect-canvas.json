@@ -1,0 +1,1 @@
+{"action":"evaluate","args":{"code":"JSON.stringify({w:innerWidth,h:innerHeight,dpr:devicePixelRatio,canvases:Array.from(document.querySelectorAll('canvas')).map(c=>({w:c.width,h:c.height,rect:c.getBoundingClientRect().toJSON()}))})"},"session":"mylovart-v03-research"}

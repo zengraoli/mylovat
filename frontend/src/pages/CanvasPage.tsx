@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
-import { ArrowLeft, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import { api } from '@/api'
 import { useStore } from '@/store'
 import Logo from '@/components/Logo'
@@ -8,6 +8,10 @@ import ChatPanel from '@/components/chat/ChatPanel'
 import CanvasBoard from '@/components/canvas/CanvasBoard'
 import ReferencePanel from '@/components/references/ReferencePanel'
 import PageTabs from '@/components/pages/PageTabs'
+import { useAgentPanelLayout } from '@/hooks/useAgentPanelLayout'
+import { getCanvasClipboard, requestInternalPaste } from '@/lib/canvasClipboard'
+import { isEditableTarget } from '@/lib/canvasSelection'
+import { pasteSource } from '@/lib/canvasPaste'
 
 export default function CanvasPage() {
   const { id } = useParams<{ id: string }>()
@@ -19,6 +23,7 @@ export default function CanvasPage() {
   const activePageId = useStore((s) => s.activePageId)
   const agentRunning = useStore((s) => s.agentRunning)
   const toast = useStore((s) => s.toast)
+  const panel = useAgentPanelLayout()
   const initialSent = useRef(false)
   const [referenceOpen, setReferenceOpen] = useState(() => {
     const saved = localStorage.getItem('mylovart:reference-panel')
@@ -35,6 +40,7 @@ export default function CanvasPage() {
   useEffect(() => {
     if (!id) return
     let cancelled = false
+    initialSent.current = false
     load(id)
       .then(() => {
         if (cancelled) return
@@ -68,15 +74,18 @@ export default function CanvasPage() {
 
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
-      const target = event.target as HTMLElement
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return
-      const files = Array.from(event.clipboardData?.files || [])
-      if (files.length) {
-        uploadFiles(files)
-        return
-      }
-      const text = event.clipboardData?.getData('text')?.trim()
-      if (text && /^https?:\/\/\S+\.(png|jpe?g|webp|gif|bmp)(\?\S*)?$/i.test(text) && id && activePageId) {
+      if (isEditableTarget(event.target)) return
+      const files = Array.from(event.clipboardData?.files || []).filter((file) => file.type.startsWith('image/'))
+      const text = event.clipboardData?.getData('text')?.trim() || ''
+      const source = pasteSource({ hasImageFiles: files.length > 0, hasInternalSnapshot: Boolean(id && getCanvasClipboard(id)), text })
+      if (source === 'files') {
+        event.preventDefault()
+        void uploadFiles(files)
+      } else if (source === 'internal') {
+        event.preventDefault()
+        requestInternalPaste()
+      } else if (source === 'url' && id && activePageId) {
+        event.preventDefault()
         api.uploadUrl(id, text, activePageId).catch((error) => toast(error.message || '图片链接下载失败'))
       }
     }
@@ -84,23 +93,71 @@ export default function CanvasPage() {
     return () => window.removeEventListener('paste', onPaste)
   }, [id, activePageId, uploadFiles])
 
+  const collapsedWidth = 40
+  const asideWidth = panel.collapsed ? collapsedWidth : panel.width
+
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-panel px-3">
-        <Link to="/" className="text-muted-foreground hover:text-foreground" title="返回项目列表"><ArrowLeft className="size-4" /></Link>
+        <Link to="/projects" aria-label="返回项目列表" title="返回项目列表" className="shrink-0 text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" /></Link>
         <Logo size={22} />
-        <span className="ml-2 truncate text-sm text-muted-foreground">{project?.name || '…'}</span>
-        <div className="ml-auto flex items-center gap-1.5 text-xs text-dim">
+        <span className="ml-2 min-w-0 truncate text-sm text-muted-foreground">{project?.name || '…'}</span>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-dim">
           <span className={`inline-block size-1.5 rounded-full ${agentRunning ? 'bg-orange' : 'bg-primary'}`} />
-          {agentRunning ? 'Agent 工作中' : '已自动保存'}
+          <span className="hidden sm:inline">{agentRunning ? 'Agent 工作中' : '已自动保存'}</span>
         </div>
       </header>
-      <div className="flex min-h-0 flex-1">
-        <aside className="flex w-[360px] shrink-0 flex-col border-r border-border bg-panel">
-          <div className="flex h-11 shrink-0 items-center border-b border-border px-4 text-sm font-medium">设计对话</div>
-          <ChatPanel projectId={id!} />
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {panel.narrow && !panel.collapsed && !panel.maximized && (
+          <button aria-label="关闭对话抽屉" className="absolute inset-0 z-30 cursor-default bg-black/50" onClick={panel.toggleCollapsed} />
+        )}
+        <aside
+          className={`${panel.narrow ? 'absolute inset-y-0 left-0 z-40 shadow-2xl' : 'relative shrink-0'} border-r border-border bg-panel`}
+          style={{ width: panel.maximized ? '100%' : asideWidth, maxWidth: panel.narrow ? 'calc(100vw - 48px)' : undefined }}
+          data-testid="agent-panel"
+        >
+          <div className={`${panel.collapsed ? 'hidden' : 'flex'} h-full min-w-0 flex-col`}>
+            <div className="flex h-11 shrink-0 items-center border-b border-border px-4 text-sm font-medium">
+              <span className="truncate">设计对话</span>
+              <div className="ml-auto flex shrink-0 items-center gap-1">
+                <button
+                  aria-label={panel.maximized ? '还原对话区' : '最大化对话区'}
+                  title={panel.maximized ? '还原对话区' : '最大化对话区'}
+                  onClick={panel.toggleMaximized}
+                  className="cursor-pointer rounded p-1.5 text-muted-foreground hover:bg-card hover:text-foreground"
+                >
+                  {panel.maximized ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+                </button>
+                <button aria-label="收起对话区" title="收起对话区" onClick={panel.toggleCollapsed} className="cursor-pointer rounded p-1.5 text-muted-foreground hover:bg-card hover:text-foreground">
+                  <PanelLeftClose className="size-4" />
+                </button>
+              </div>
+            </div>
+            <ChatPanel projectId={id!} />
+          </div>
+          {panel.collapsed && (
+            <button aria-label="展开对话区" title="展开对话区" onClick={panel.toggleCollapsed} className="flex h-full w-full cursor-pointer flex-col items-center gap-3 py-3 text-muted-foreground hover:bg-card hover:text-primary">
+              <ChevronRight className="size-4" />
+              <span className="text-xs [writing-mode:vertical-rl]">设计对话</span>
+            </button>
+          )}
         </aside>
-        <div className="flex min-w-0 flex-1 flex-col">
+        {!panel.collapsed && !panel.maximized && !panel.narrow && (
+          <div
+            role="separator"
+            aria-label="调整对话区宽度"
+            aria-orientation="vertical"
+            data-testid="agent-panel-resizer"
+            className="absolute bottom-0 top-0 z-20 w-2 cursor-col-resize after:absolute after:inset-y-0 after:left-[3px] after:w-px after:bg-border hover:after:bg-primary"
+            style={{ left: panel.width - 4 }}
+            onPointerDown={panel.onPointerDown}
+            onPointerMove={panel.onPointerMove}
+            onPointerUp={panel.onPointerUp}
+            onPointerCancel={panel.onPointerCancel}
+            onDoubleClick={panel.resetWidth}
+          />
+        )}
+        <div className={`${panel.maximized ? 'hidden' : 'flex'} min-w-0 flex-1 flex-col`}>
           <div className="flex h-11 shrink-0 items-center border-b border-border bg-panel">
             <button
               title={referenceOpen ? '折叠参考栏' : '展开参考栏'}
@@ -115,7 +172,7 @@ export default function CanvasPage() {
           </div>
           <div className="flex min-h-0 flex-1">
             {referenceOpen && (
-              <aside className="w-[300px] shrink-0 border-r border-border bg-panel">
+              <aside className="hidden w-[300px] shrink-0 border-r border-border bg-panel lg:block">
                 <ReferencePanel projectId={id!} onCollapse={toggleReferences} />
               </aside>
             )}

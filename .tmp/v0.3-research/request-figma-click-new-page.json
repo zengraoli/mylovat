@@ -1,0 +1,1 @@
+{"action":"evaluate","args":{"code":"JSON.stringify(Array.from(document.querySelectorAll('button')).filter(b=>{const r=b.getBoundingClientRect();return r.width>0&&r.left<400&&r.top<150}).map(b=>({text:b.innerText,aria:b.getAttribute('aria-label'),test:b.getAttribute('data-testid'),rect:b.getBoundingClientRect().toJSON()})))"},"session":"mylovart-v03-research"}

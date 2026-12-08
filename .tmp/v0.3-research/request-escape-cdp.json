@@ -1,0 +1,1 @@
+{"action":"cdp","args":{"method":"Input.dispatchKeyEvent","params":{"type":"keyDown","key":"Escape","code":"Escape","windowsVirtualKeyCode":27}},"session":"mylovart-v03-research"}

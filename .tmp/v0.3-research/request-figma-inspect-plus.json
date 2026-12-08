@@ -1,0 +1,1 @@
+{"action":"evaluate","args":{"code":"JSON.stringify({el:document.elementFromPoint(317,108)?.outerHTML.slice(0,1200),text:document.elementFromPoint(250,108)?.outerHTML.slice(0,800)})"},"session":"mylovart-v03-research"}

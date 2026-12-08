@@ -1,0 +1,1 @@
+{"action":"evaluate","args":{"code":"JSON.stringify({active:document.activeElement?.outerHTML?.slice(0,500),target:document.elementFromPoint(1000,500)?.outerHTML?.slice(0,1000),canvases:Array.from(document.querySelectorAll('canvas')).map(c=>({rect:c.getBoundingClientRect().toJSON(),cls:c.className}))})"},"session":"mylovart-v03-research"}

@@ -30,6 +30,8 @@ async function apply(item: CanvasItem | null, previous: CanvasItem | null): Prom
       height: item.height,
       z: item.z,
       group_id: item.group_id,
+      hidden: item.hidden,
+      locked: item.locked,
       name: item.name,
     })
   }
@@ -42,7 +44,7 @@ export async function applyEntry(entry: HistoryEntry, direction: 'after' | 'befo
     const pageId = (updates[0].before || updates[0].after)!.page_id
     await api.batchUpdateItems(pageId, updates.map((change) => {
       const item = (direction === 'after' ? change.after : change.before)!
-      return { id: item.id, x: item.x, y: item.y, width: item.width, height: item.height, z: item.z, group_id: item.group_id, name: item.name }
+      return { id: item.id, x: item.x, y: item.y, width: item.width, height: item.height, z: item.z, group_id: item.group_id, hidden: item.hidden, locked: item.locked, name: item.name }
     }))
   }
   for (const change of ordered) {

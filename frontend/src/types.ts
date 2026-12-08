@@ -143,6 +143,8 @@ export interface CanvasItem {
   height: number
   z: number
   group_id: string | null
+  hidden: boolean
+  locked: boolean
   status: ItemStatus
   error: string | null
   payload: {

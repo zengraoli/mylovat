@@ -1,0 +1,1 @@
+{"action":"evaluate","args":{"code":"JSON.stringify(Array.from(document.querySelectorAll('[role=menuitem]')).map(e=>({text:e.innerText,rect:e.getBoundingClientRect().toJSON()})))"},"session":"mylovart-v03-research"}

@@ -326,6 +326,8 @@ def item_to_dict(it):
         "height": it["height"],
         "z": it["z"],
         "group_id": it["group_id"],
+        "hidden": bool(it["hidden"]),
+        "locked": bool(it["locked"]),
         "status": it["status"],
         "error": it["error"],
         "payload": db.loads(it["payload"], {}),
@@ -350,7 +352,7 @@ def _page_id(pid, page_id=None):
 
 def list_items(pid, page_id=None):
     page_id = _page_id(pid, page_id)
-    return [item_to_dict(it) for it in db.query("SELECT * FROM items WHERE project_id=? AND page_id=? ORDER BY z, created_at", (pid, page_id))]
+    return [item_to_dict(it) for it in db.query("SELECT * FROM items WHERE project_id=? AND page_id=? ORDER BY z, created_at, id", (pid, page_id))]
 
 
 def get_item(iid):
@@ -362,7 +364,7 @@ def item_rects(pid, page_id=None):
     return db.query("SELECT x, y, width, height FROM items WHERE project_id=? AND page_id=?", (pid, page_id))
 
 
-def create_item(pid, x, y, width, height, asset_id=None, name="", status="ready", payload=None, z=None, item_id=None, page_id=None, group_id=None):
+def create_item(pid, x, y, width, height, asset_id=None, name="", status="ready", payload=None, z=None, item_id=None, page_id=None, group_id=None, hidden=False, locked=False):
     page_id = _page_id(pid, page_id)
     iid = item_id or db.new_id()
     ts = db.now()
@@ -370,9 +372,9 @@ def create_item(pid, x, y, width, height, asset_id=None, name="", status="ready"
         row = db.query_one("SELECT COALESCE(MAX(z),0)+1 AS z FROM items WHERE project_id=? AND page_id=?", (pid, page_id))
         z = row["z"]
     db.execute(
-        "INSERT INTO items (id, project_id, page_id, asset_id, name, x, y, width, height, z, group_id, status, payload, created_at, updated_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (iid, pid, page_id, asset_id, name, x, y, width, height, z, group_id, status, db.dumps(payload) if payload else None, ts, ts),
+        "INSERT INTO items (id, project_id, page_id, asset_id, name, x, y, width, height, z, group_id, hidden, locked, status, payload, created_at, updated_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (iid, pid, page_id, asset_id, name, x, y, width, height, z, group_id, int(hidden), int(locked), status, db.dumps(payload) if payload else None, ts, ts),
     )
     touch_project(pid)
     item = get_item(iid)
@@ -384,7 +386,7 @@ def update_item(iid, publish=True, **fields):
     it = get_item(iid)
     if not it:
         return None
-    allowed = {"asset_id", "name", "x", "y", "width", "height", "z", "group_id", "status", "error", "payload"}
+    allowed = {"asset_id", "name", "x", "y", "width", "height", "z", "group_id", "hidden", "locked", "status", "error", "payload"}
     sets, args = [], []
     for k, v in fields.items():
         if k in allowed:

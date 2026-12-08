@@ -1,0 +1,1 @@
+{"action":"evaluate","args":{"code":"JSON.stringify(Array.from(document.querySelectorAll('[data-testid=PagesRowWrapper]')).map(e=>({id:e.getAttribute('data-page-row-id'),text:e.innerText,rect:e.getBoundingClientRect().toJSON()})))"},"session":"mylovart-v03-research"}

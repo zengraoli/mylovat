@@ -1,0 +1,923 @@
+{
+  "active_page_id": "acc76c3dddcd4d7db86311ec1db2af02",
+  "agent_running": false,
+  "items": [
+    {
+      "asset": {
+        "created_at": "2026-12-07T01:55:44.775954+00:00",
+        "download_url": "/api/assets/06c6260f7c0e4b9286e4389b950331e7/download",
+        "height": 1536,
+        "id": "06c6260f7c0e4b9286e4389b950331e7",
+        "name": "一张东方玄幻游戏角色定妆画像，厚涂写实数字绘画，竖构图。角色白芷",
+        "params": {
+          "model": "gpt-image-2.6-sunburst",
+          "n": 1,
+          "quality": "high",
+          "ratio": "3:4",
+          "size": "1152x1536"
+        },
+        "parent_asset_id": null,
+        "prompt": "一张东方玄幻游戏角色定妆画像，厚涂写实数字绘画，竖构图。角色白芷，号白龙妃，东海龙宫的贵妃，东方妖族白龙血脉化形，外貌约三十七八岁的成熟高贵美妇，并非少女。半身站姿，从头顶到腰线下方，完整保留冠饰、双肩与腰带；微侧身、正视观者，双手在腰前端庄交叠，不持武器。脸部骨相清晰，略长的眉眼，眼尾有细微自然岁月纹理，肤色温润玉白，低饱和朱唇，神情从容而有威仪。乌发盘成东方宫廷高髻，几缕银丝；髻后露出一对小巧的白玉质感枝状东方龙角，与银丝珍珠冠有清楚的视觉区分；鬓边只有极少细小半透明的银白鳞片，人类面貌为主。华贵端庄的银白交领宫装，内衬淡青，宽袖，银线织绣海水与盘龙纹，珍珠垂饰，玉质腰扣，服饰层次清晰。低饱和的珍珠白、雾青、深海蓝配色，冷环境光中有温暖微光照亮脸部。背景为虚化幽深的东海龙宫，暗青立柱与柔和水波投影，安静留白，不与轮廓争抢。古典油画般厚涂笔触，皮肤与丝绸材质写实，面部为最清晰焦点，光影克制。不添加文字、题签、水印、边框，不画成动漫、照片或3D渲染。",
+        "source": "generated",
+        "url": "/api/assets/06c6260f7c0e4b9286e4389b950331e7/file",
+        "width": 1152
+      },
+      "asset_id": "06c6260f7c0e4b9286e4389b950331e7",
+      "created_at": "2026-12-07T01:55:01.153011+00:00",
+      "error": null,
+      "group_id": null,
+      "height": 1536.0,
+      "id": "0e3e2d5dc5a9472885fee5976a08175b",
+      "name": "一张东方玄幻游戏角色定妆画像，厚",
+      "page_id": "acc76c3dddcd4d7db86311ec1db2af02",
+      "payload": {
+        "estimated_seconds": 34,
+        "n": 1,
+        "origin": "agent",
+        "prompt": "一张东方玄幻游戏角色定妆画像，厚涂写实数字绘画，竖构图。角色白芷，号白龙妃，东海龙宫的贵妃，东方妖族白龙血脉化形，外貌约三十七八岁的成熟高贵美妇，并非少女。半身站姿，从头顶到腰线下方，完整保留冠饰、双肩与腰带；微侧身、正视观者，双手在腰前端庄交叠，不持武器。脸部骨相清晰，略长的眉眼，眼尾有细微自然岁月纹理，肤色温润玉白，低饱和朱唇，神情从容而有威仪。乌发盘成东方宫廷高髻，几缕银丝；髻后露出一对小巧的白玉质感枝状东方龙角，与银丝珍珠冠有清楚的视觉区分；鬓边只有极少细小半透明的银白鳞片，人类面貌为主。华贵端庄的银白交领宫装，内衬淡青，宽袖，银线织绣海水与盘龙纹，珍珠垂饰，玉质腰扣，服饰层次清晰。低饱和的珍珠白、雾青、深海蓝配色，冷环境光中有温暖微光照亮脸部。背景为虚化幽深的东海龙宫，暗青立柱与柔和水波投影，安静留白，不与轮廓争抢。古典油画般厚涂笔触，皮肤与丝绸材质写实，面部为最清晰焦点，光影克制。不添加文字、题签、水印、边框，不画成动漫、照片或3D渲染。",
+        "quality": "high",
+        "ratio": "3:4",
+        "reference_asset_ids": [],
+        "reference_notes": {}
+      },
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "status": "ready",
+      "width": 1152.0,
+      "x": 33.531473860691676,
+      "y": 12.193263222069788,
+      "z": 1
+    },
+    {
+      "asset": {
+        "created_at": "2026-12-07T01:57:54.738324+00:00",
+        "download_url": "/api/assets/0cac01e805f74ccb895594f80e3e65d1/download",
+        "height": 1536,
+        "id": "0cac01e805f74ccb895594f80e3e65d1",
+        "name": "仅更改白龙妃的衣服配色：把宫装主体布料，包括交领衣身、宽袖以及可",
+        "params": {
+          "model": "gpt-image-2.6-sunburst",
+          "quality": "high",
+          "size": "1152x1536",
+          "tool": "quick"
+        },
+        "parent_asset_id": "06c6260f7c0e4b9286e4389b950331e7",
+        "prompt": "仅更改白龙妃的衣服配色：把宫装主体布料，包括交领衣身、宽袖以及可见的内衬，改为墨黑，允许受光处有自然低饱和冷灰高光，保持丝绸厚涂材质、原有剪裁、纹理、褶皱与层次，不要把深色衣料处理成纯黑色块。保留原有银线刺绣、珍珠饰件、玉扣原色。严格保持角色面貌年龄、神态、发型、冠饰、白色龙角、姿势、手部、构图、背景和光照不变，不添加文字或新元素。",
+        "source": "edited",
+        "url": "/api/assets/0cac01e805f74ccb895594f80e3e65d1/file",
+        "width": 1152
+      },
+      "asset_id": "0cac01e805f74ccb895594f80e3e65d1",
+      "created_at": "2026-12-07T02:22:17.933113+00:00",
+      "error": null,
+      "group_id": "4c1c4d779aa04c10ad376498bb4510b5",
+      "height": 1536.0,
+      "id": "901a2170c70341adb551a40a3b938415",
+      "name": "一张东方玄幻游戏角色定妆画像，厚 · 快捷编辑",
+      "page_id": "acc76c3dddcd4d7db86311ec1db2af02",
+      "payload": {
+        "blur_asset_id": "06c6260f7c0e4b9286e4389b950331e7",
+        "estimated_seconds": 36,
+        "instruction": "仅更改白龙妃的衣服配色：把宫装主体布料，包括交领衣身、宽袖以及可见的内衬，改为墨黑，允许受光处有自然低饱和冷灰高光，保持丝绸厚涂材质、原有剪裁、纹理、褶皱与层次，不要把深色衣料处理成纯黑色块。保留原有银线刺绣、珍珠饰件、玉扣原色。严格保持角色面貌年龄、神态、发型、冠饰、白色龙角、姿势、手部、构图、背景和光照不变，不添加文字或新元素。",
+        "origin": "agent",
+        "quality": "high",
+        "ratio": "auto",
+        "reference_asset_ids": [],
+        "reference_notes": {},
+        "source_item_id": "0e3e2d5dc5a9472885fee5976a08175b",
+        "tool": "quick"
+      },
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "status": "ready",
+      "width": 1152.0,
+      "x": 1225.5314738606917,
+      "y": 12.193263222069788,
+      "z": 2
+    },
+    {
+      "asset": {
+        "created_at": "2026-12-07T01:59:49.727595+00:00",
+        "download_url": "/api/assets/ffb0cac041114683a9eecb200eb39138/download",
+        "height": 1280,
+        "id": "ffb0cac041114683a9eecb200eb39138",
+        "name": "听雪剑.png",
+        "params": {},
+        "parent_asset_id": null,
+        "prompt": null,
+        "source": "uploaded",
+        "url": "/api/assets/ffb0cac041114683a9eecb200eb39138/file",
+        "width": 1920
+      },
+      "asset_id": "ffb0cac041114683a9eecb200eb39138",
+      "created_at": "2026-12-07T01:59:49.730799+00:00",
+      "error": null,
+      "group_id": null,
+      "height": 1280.0,
+      "id": "84d69612ffb045b0a09b2a6439cca31e",
+      "name": "听雪剑.png",
+      "page_id": "acc76c3dddcd4d7db86311ec1db2af02",
+      "payload": {},
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "status": "ready",
+      "width": 1920.0,
+      "x": 94.49778997104056,
+      "y": 1886.92821216278,
+      "z": 3
+    },
+    {
+      "asset": {
+        "created_at": "2026-12-07T02:01:34.187304+00:00",
+        "download_url": "/api/assets/9624da2c37a64e41852a70d429f2ade1/download",
+        "height": 1792,
+        "id": "9624da2c37a64e41852a70d429f2ade1",
+        "name": "以原图的白芷为同一角色，重构为9:16竖构图东方玄幻厚涂写实全身",
+        "params": {
+          "model": "gpt-image-2.6-sunburst",
+          "quality": "high",
+          "size": "1008x1792",
+          "tool": "expand"
+        },
+        "parent_asset_id": "0cac01e805f74ccb895594f80e3e65d1",
+        "prompt": "以原图的白芷为同一角色，重构为9:16竖构图东方玄幻厚涂写实全身定妆图：拉远镜头，从白玉龙角与珍珠冠顶到双脚、整幅衣摆及下方少许地面均完整可见。延续原图三十七八岁成熟容貌、从容威仪、银丝乌发高髻、黑色银绣交领宫装、银龙海浪纹、珍珠链和玉腰扣，合理延展原服饰为有层次的墨黑长裙与绣纹鞋。白芷稳稳站立，身体略向一侧转，右手在身侧将出鞘的听雪剑扬起，剑身斜伸向画面侧上方的留白，左手袖袍随转身扬起但不挡面部。长剑严格参考附图实物造型：冰蓝晶簇剑首、墨蓝缠柄、银黑分岔弧形护手，中央为蓝晶雪花，细直银蓝剑身带精细霜纹；剑柄、剑刃和剑尖全都在画面内，不复制参考设定稿的标注、题签、水印或文字，剑上刻字仅表现成淡淡的抽象刻纹。少量冰晶和纤细冰蓝雪气沿剑轨向上回旋，衣袍顺势扬起，人物神态依旧从容。保留幽深东海龙宫、水纹冷光和原图古典厚涂质感，脸部清晰，黑色衣料仍有光泽和细节。不要添加敌人、战斗或伤害场景，不添加任何画面文字。",
+        "source": "edited",
+        "url": "/api/assets/9624da2c37a64e41852a70d429f2ade1/file",
+        "width": 1008
+      },
+      "asset_id": "9624da2c37a64e41852a70d429f2ade1",
+      "created_at": "2026-12-07T02:22:17.914750+00:00",
+      "error": null,
+      "group_id": "4c1c4d779aa04c10ad376498bb4510b5",
+      "height": 1792.0,
+      "id": "09c449f4457f445da060eb51230b2823",
+      "name": "一张东方玄幻游戏角色定妆画像，厚 · 快捷编辑 · 扩图",
+      "page_id": "acc76c3dddcd4d7db86311ec1db2af02",
+      "payload": {
+        "blur_asset_id": "0cac01e805f74ccb895594f80e3e65d1",
+        "estimated_seconds": 36,
+        "instruction": "以原图的白芷为同一角色，重构为9:16竖构图东方玄幻厚涂写实全身定妆图：拉远镜头，从白玉龙角与珍珠冠顶到双脚、整幅衣摆及下方少许地面均完整可见。延续原图三十七八岁成熟容貌、从容威仪、银丝乌发高髻、黑色银绣交领宫装、银龙海浪纹、珍珠链和玉腰扣，合理延展原服饰为有层次的墨黑长裙与绣纹鞋。白芷稳稳站立，身体略向一侧转，右手在身侧将出鞘的听雪剑扬起，剑身斜伸向画面侧上方的留白，左手袖袍随转身扬起但不挡面部。长剑严格参考附图实物造型：冰蓝晶簇剑首、墨蓝缠柄、银黑分岔弧形护手，中央为蓝晶雪花，细直银蓝剑身带精细霜纹；剑柄、剑刃和剑尖全都在画面内，不复制参考设定稿的标注、题签、水印或文字，剑上刻字仅表现成淡淡的抽象刻纹。少量冰晶和纤细冰蓝雪气沿剑轨向上回旋，衣袍顺势扬起，人物神态依旧从容。保留幽深东海龙宫、水纹冷光和原图古典厚涂质感，脸部清晰，黑色衣料仍有光泽和细节。不要添加敌人、战斗或伤害场景，不添加任何画面文字。",
+        "origin": "agent",
+        "quality": "high",
+        "ratio": "9:16",
+        "reference_asset_ids": [
+          "ffb0cac041114683a9eecb200eb39138"
+        ],
+        "reference_notes": {},
+        "source_item_id": "901a2170c70341adb551a40a3b938415",
+        "tool": "expand"
+      },
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "status": "ready",
+      "width": 1008.0,
+      "x": 2417.5314738606917,
+      "y": 12.193263222069788,
+      "z": 4
+    },
+    {
+      "asset": {
+        "created_at": "2026-12-07T02:23:18.569147+00:00",
+        "download_url": "/api/assets/ef15badace9846879d7b59e80681d4dc/download",
+        "height": 1536,
+        "id": "ef15badace9846879d7b59e80681d4dc",
+        "name": "竖版3:4，东方玄幻厚涂写实角色定妆画像。参考图只用作同一人物的",
+        "params": {
+          "model": "gpt-image-2.6-sunburst",
+          "n": 1,
+          "quality": "high",
+          "ratio": "3:4",
+          "size": "1152x1536"
+        },
+        "parent_asset_id": null,
+        "prompt": "竖版3:4，东方玄幻厚涂写实角色定妆画像。参考图只用作同一人物的面部、发冠、白玉龙角、墨黑银绣宫装、东海龙宫氛围和绘画质感。白芷，又称白龙妃，东海龙宫贵妃，东方妖族白龙血脉化形，外貌约三十七八岁，是成熟高贵美妇而非少女。自然半身站姿，从完整冠顶到腰下，微侧身，双手在腰前自然相叠，空手，不带听雪剑或其他武器，不使用引雪法术。目光平静而有威仪，立体柔和的脸部骨相，保留轻微眼尾岁月纹理，低饱和朱唇，鬓角浅银色细鳞。乌黑高髻夹少量银丝，一对小巧枝状白玉龙角，珍珠垂链与银质发冠。墨黑交领丝绸宫装，宽袖，精致银线绣白龙与海浪，珍珠肩饰与玉扣，布料深黑但保留可辨的褶皱和层次。幽蓝龙宫立柱虚化，水波反光克制；微暖的主光照面，深青蓝与墨黑衬出白玉和银饰。自然皮肤质感，油画厚涂、写实比例、古典肖像氛围，面部是第一视觉焦点。无文字、标题、水印、边框。",
+        "source": "generated",
+        "url": "/api/assets/ef15badace9846879d7b59e80681d4dc/file",
+        "width": 1152
+      },
+      "asset_id": "ef15badace9846879d7b59e80681d4dc",
+      "created_at": "2026-12-07T02:22:39.210725+00:00",
+      "error": null,
+      "group_id": null,
+      "height": 1536.0,
+      "id": "797087f274eb4348b904ea569a471815",
+      "name": "竖版3:4，东方玄幻厚涂写实角色",
+      "page_id": "acc76c3dddcd4d7db86311ec1db2af02",
+      "payload": {
+        "estimated_seconds": 34,
+        "n": 1,
+        "origin": "agent",
+        "prompt": "竖版3:4，东方玄幻厚涂写实角色定妆画像。参考图只用作同一人物的面部、发冠、白玉龙角、墨黑银绣宫装、东海龙宫氛围和绘画质感。白芷，又称白龙妃，东海龙宫贵妃，东方妖族白龙血脉化形，外貌约三十七八岁，是成熟高贵美妇而非少女。自然半身站姿，从完整冠顶到腰下，微侧身，双手在腰前自然相叠，空手，不带听雪剑或其他武器，不使用引雪法术。目光平静而有威仪，立体柔和的脸部骨相，保留轻微眼尾岁月纹理，低饱和朱唇，鬓角浅银色细鳞。乌黑高髻夹少量银丝，一对小巧枝状白玉龙角，珍珠垂链与银质发冠。墨黑交领丝绸宫装，宽袖，精致银线绣白龙与海浪，珍珠肩饰与玉扣，布料深黑但保留可辨的褶皱和层次。幽蓝龙宫立柱虚化，水波反光克制；微暖的主光照面，深青蓝与墨黑衬出白玉和银饰。自然皮肤质感，油画厚涂、写实比例、古典肖像氛围，面部是第一视觉焦点。无文字、标题、水印、边框。",
+        "quality": "high",
+        "ratio": "3:4",
+        "reference_asset_ids": [
+          "0cac01e805f74ccb895594f80e3e65d1"
+        ],
+        "reference_notes": {}
+      },
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "status": "ready",
+      "width": 1152.0,
+      "x": 33.531473860691676,
+      "y": 3206.9282121627803,
+      "z": 5
+    }
+  ],
+  "jobs": [],
+  "messages": [
+    {
+      "content": {
+        "refs": [],
+        "text": "[白芷/白龙妃角色画像】东方玄幻厚涂写实，半身站姿角色定妆图。1.角色身份:东海龙言的贵妃娘娘,本为东方妖族白龙血脉化形而成的高贵美妇，又称白龙妃,约三十七八岁。"
+      },
+      "created_at": "2026-12-07T01:54:49.042261+00:00",
+      "id": "4694a02f1cce48b784a5d99f70d57036",
+      "kind": "text",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "user",
+      "seq": 1
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "summary": "我会把白芷画成一位约三十七八岁、端庄而有威仪的东海白龙妃。服饰和背景由我补全：用银白宫装和珍珠冠体现贵妃身份，以若隐若现的龙角与鳞纹点出白龙血脉。",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T01:54:49.700921+00:00",
+      "id": "107a55b2bd96433c822b97fd8db9a678",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 2
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T01:54:53.925961+00:00",
+      "id": "e41f607c05574d5bbdd08fce40fb42f9",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 3
+    },
+    {
+      "content": {
+        "asset_ids": [
+          "06c6260f7c0e4b9286e4389b950331e7"
+        ],
+        "item_ids": [
+          "0e3e2d5dc5a9472885fee5976a08175b"
+        ],
+        "pkind": "generate",
+        "status": "done",
+        "text": "正在生成图片"
+      },
+      "created_at": "2026-12-07T01:55:01.150300+00:00",
+      "id": "e60f86517a0d4c749e71097ee714f442",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 4
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T01:55:44.888491+00:00",
+      "id": "e6e56342e475424ebb6d7411859501c6",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 5
+    },
+    {
+      "content": {
+        "text": "连接 OpenAI 中断，请点击重试"
+      },
+      "created_at": "2026-12-07T01:55:45.062232+00:00",
+      "id": "01beebf2da634649b838aaa99ebe8277",
+      "kind": "error",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 6
+    },
+    {
+      "content": {
+        "refs": [],
+        "text": "衣服调整成黑色"
+      },
+      "created_at": "2026-12-07T01:57:09.208358+00:00",
+      "id": "26f5795d4aad4cb49df171e5f560b1f5",
+      "kind": "text",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "user",
+      "seq": 7
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "summary": "我会把白芷的宫装改成黑色，保留银线刺绣和珍珠饰件，让深色衣料仍能看出纹样和褶皱。人物、姿态和背景保持不变。",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T01:57:09.754533+00:00",
+      "id": "fbfab5ae6911408c92ad5f2c97911e83",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 8
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T01:57:12.569867+00:00",
+      "id": "ef2e3e7047c045708cf96500aa1863c2",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 9
+    },
+    {
+      "content": {
+        "asset_ids": [
+          "0cac01e805f74ccb895594f80e3e65d1"
+        ],
+        "item_ids": [
+          "901a2170c70341adb551a40a3b938415"
+        ],
+        "pkind": "generate",
+        "status": "done",
+        "text": "正在生成图片"
+      },
+      "created_at": "2026-12-07T01:57:15.877150+00:00",
+      "id": "733ee119db31453b976dad367f0634de",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 10
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T01:57:54.824478+00:00",
+      "id": "62e611852f794ccd91ac947eada20738",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 11
+    },
+    {
+      "content": {
+        "text": "连接 OpenAI 中断，请点击重试"
+      },
+      "created_at": "2026-12-07T01:57:54.983281+00:00",
+      "id": "d6b32f9d9fba468aafd47b1686408da8",
+      "kind": "error",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 12
+    },
+    {
+      "content": {
+        "refs": [
+          "ffb0cac041114683a9eecb200eb39138",
+          "0cac01e805f74ccb895594f80e3e65d1"
+        ],
+        "text": "人物使用这把剑，并且是一个全身景"
+      },
+      "created_at": "2026-12-07T02:00:30.846161+00:00",
+      "id": "ccfc7b4601754a419c240b01ddde330e",
+      "kind": "text",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "user",
+      "seq": 13
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "summary": "第一张图用来参考听雪剑的冰晶剑首、雪花护手和银蓝剑身，第二张用来保留白芷的容貌、墨黑宫装和龙宫氛围。我会把画面扩成全身景，先确认持剑姿态，因为它会决定剑和人物在画面里的位置。",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T02:00:31.513797+00:00",
+      "id": "b7789469978544469e04ed03f1f32c6f",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 14
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T02:00:35.951300+00:00",
+      "id": "5355c70c89d44eddb0ea2b72e17b8738",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 15
+    },
+    {
+      "content": {
+        "answers": [
+          {
+            "answer": "抬剑引雪：剑举向身侧，衣袍与冰雪灵气随动作扬起",
+            "question": "全身图里，你希望白芷以哪种姿态持听雪剑？"
+          }
+        ],
+        "questions": [
+          {
+            "options": [
+              "单手垂剑：剑尖斜指地面，突出贵妃的沉稳威仪",
+              "双手拄剑：剑立于身前，像一张庄重的仪式画像",
+              "抬剑引雪：剑举向身侧，衣袍与冰雪灵气随动作扬起"
+            ],
+            "question": "全身图里，你希望白芷以哪种姿态持听雪剑？"
+          }
+        ],
+        "skipped": false,
+        "status": "answered"
+      },
+      "created_at": "2026-12-07T02:00:38.893611+00:00",
+      "id": "56d5de88d83f4a0e81f7684d5bd08809",
+      "kind": "questions",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 16
+    },
+    {
+      "content": {
+        "refs": [],
+        "text": "我对问题的回答：\n问：全身图里，你希望白芷以哪种姿态持听雪剑？\n答：抬剑引雪：剑举向身侧，衣袍与冰雪灵气随动作扬起"
+      },
+      "created_at": "2026-12-07T02:00:45.749441+00:00",
+      "id": "060ee156be2240329b14cab58a200e74",
+      "kind": "text",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "user",
+      "seq": 17
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "summary": "我会把白芷画成向身侧抬剑引雪的全身像。沿用第二张参考图的容貌和墨黑宫装，按第一张还原听雪剑的造型；雪气沿剑身扬起，不遮挡脸、剑尖和衣袍。",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T02:00:46.284936+00:00",
+      "id": "ab8d2e0313f44623bbe1894cd890e5ef",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 18
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T02:00:50.255229+00:00",
+      "id": "5bc556cca5f04f2eb6f4c3e4630e8ded",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 19
+    },
+    {
+      "content": {
+        "asset_ids": [
+          "9624da2c37a64e41852a70d429f2ade1"
+        ],
+        "item_ids": [
+          "09c449f4457f445da060eb51230b2823"
+        ],
+        "pkind": "generate",
+        "status": "done",
+        "text": "正在生成图片"
+      },
+      "created_at": "2026-12-07T02:00:56.709475+00:00",
+      "id": "dba990a0228943a39dae7e85a06f9073",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 20
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T02:01:34.251192+00:00",
+      "id": "d47e5aae3f134bf8858a50eed49dddd5",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 21
+    },
+    {
+      "content": {
+        "text": "已在画布上生成一张「白芷｜抬剑引雪」全身定妆图，保留了原来的墨黑宫装、珍珠冠和白龙角，并按参考图还原了听雪剑的冰晶剑首与雪花护手。\n\n我采用了右手向身侧斜举长剑的姿态，让衣袍随转身扬起，冰雪灵气沿剑身向上盘旋。雪效刻意做得轻一些，让白芷的神态和听雪剑的轮廓都清晰可见；如果想让施法感更强，可以再加重风雪。"
+      },
+      "created_at": "2026-12-07T02:01:37.552504+00:00",
+      "id": "7a37b085f22844abb0eb05d5c4f47ddb",
+      "kind": "text",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 22
+    },
+    {
+      "content": {
+        "refs": [],
+        "text": "[白芷/白龙妃角色画像】东方玄幻厚涂写实，半身站姿角色定妆图。1.角色身份:东海龙言的贵妃娘娘,本为东方妖族白龙血脉化形而成的高贵美妇，又称白龙妃,约三十七八岁。"
+      },
+      "created_at": "2026-12-07T02:22:27.540715+00:00",
+      "id": "d4066b0838784ddfb3161206e407eccb",
+      "kind": "text",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "user",
+      "seq": 23
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "summary": "这版回到半身站姿定妆，重点表现白芷三十七八岁的成熟美感与贵妃威仪。我会沿用之前定下的墨黑银绣宫装，不带剑，以白玉龙角和淡银鳞纹点出白龙血脉。",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T02:22:28.088001+00:00",
+      "id": "fdf6a7436e9842db873d4cc9eb945dc9",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 24
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T02:22:33.076380+00:00",
+      "id": "7c5af6298b844655826f2c5a834c1a71",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 25
+    },
+    {
+      "content": {
+        "asset_ids": [
+          "ef15badace9846879d7b59e80681d4dc"
+        ],
+        "item_ids": [
+          "797087f274eb4348b904ea569a471815"
+        ],
+        "pkind": "generate",
+        "status": "done",
+        "text": "正在生成图片"
+      },
+      "created_at": "2026-12-07T02:22:39.209102+00:00",
+      "id": "387f88494e6248f6896d10ed5a982e04",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 26
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T02:23:18.733401+00:00",
+      "id": "ad9140c35b63425dbd696b20394eab34",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 27
+    },
+    {
+      "content": {
+        "text": "已生成一张「白芷／白龙妃」半身站姿定妆图，放在画布上。\n\n这版沿用之前的墨黑银绣宫装，让白芷空手站立，把重点放在三十七八岁的成熟面容和贵妃威仪上。白玉龙角与鬓边淡银鳞纹点出她的白龙血脉，幽蓝的东海龙宫作为背景。\n\n如果想让她更有妖族气质，可以加强龙角与鳞纹；如果更想突出贵妃身份，可以细化冠饰和宫装纹样。"
+      },
+      "created_at": "2026-12-07T02:23:21.553258+00:00",
+      "id": "5530fb410c5a4b0bbdacd14fb91796a2",
+      "kind": "text",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 28
+    },
+    {
+      "content": {
+        "refs": [],
+        "text": "[白芷/白龙妃角色画像】东方玄幻厚涂写实，半身站姿角色定妆图。1.角色身份:东海龙言的贵妃娘娘,本为东方妖族白龙血脉化形而成的高贵美妇，又称白龙妃,约三十七八岁。"
+      },
+      "created_at": "2026-12-07T02:23:28.818683+00:00",
+      "id": "e706845d736644fb9997b0457fc4ff6f",
+      "kind": "text",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "user",
+      "seq": 29
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T02:23:29.352593+00:00",
+      "id": "bdedc137fead44cc849cb7bc2e0c335d",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 30
+    },
+    {
+      "content": {
+        "text": "连接 OpenAI 中断，请点击重试"
+      },
+      "created_at": "2026-12-07T02:23:29.529865+00:00",
+      "id": "904f4fdcf3a8413ab6931ed9ca2e266f",
+      "kind": "error",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 31
+    },
+    {
+      "content": {
+        "refs": [],
+        "text": "[白芷/白龙妃角色画像】东方玄幻厚涂写实，半身站姿角色定妆图。1.角色身份:东海龙言的贵妃娘娘,本为东方妖族白龙血脉化形而成的高贵美妇，又称白龙妃,约三十七八岁。"
+      },
+      "created_at": "2026-12-07T02:23:53.946395+00:00",
+      "id": "c9d23b5450284e01aedfee88a82a2253",
+      "kind": "text",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "user",
+      "seq": 32
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T02:23:54.495701+00:00",
+      "id": "60a8fcd20e95403aa1f5f01f13fee785",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 33
+    },
+    {
+      "content": {
+        "text": "连接 OpenAI 中断，请点击重试"
+      },
+      "created_at": "2026-12-07T02:23:54.715047+00:00",
+      "id": "cdbf001b16304c25bd0b6b564802b719",
+      "kind": "error",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 34
+    },
+    {
+      "content": {
+        "refs": [],
+        "text": "[白芷/白龙妃角色画像】东方玄幻厚涂写实，半身站姿角色定妆图。1.角色身份:东海龙言的贵妃娘娘,本为东方妖族白龙血脉化形而成的高贵美妇，又称白龙妃,约三十七八岁。"
+      },
+      "created_at": "2026-12-07T02:23:57.341159+00:00",
+      "id": "01f948110dbd4920925936e92ab465ba",
+      "kind": "text",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "user",
+      "seq": 35
+    },
+    {
+      "content": {
+        "pkind": "thinking",
+        "status": "done",
+        "text": "思考完成"
+      },
+      "created_at": "2026-12-07T02:23:57.895913+00:00",
+      "id": "c21f52810401441c8fd426d8847b93db",
+      "kind": "process",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 36
+    },
+    {
+      "content": {
+        "text": "连接 OpenAI 中断，请点击重试"
+      },
+      "created_at": "2026-12-07T02:23:58.061118+00:00",
+      "id": "5b30bad5ddd8405390fa05e4bc53f09b",
+      "kind": "error",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "role": "assistant",
+      "seq": 37
+    }
+  ],
+  "pages": [
+    {
+      "created_at": "2026-12-07T01:54:48.996906+00:00",
+      "id": "acc76c3dddcd4d7db86311ec1db2af02",
+      "item_count": 5,
+      "name": "页面 1",
+      "position": 1,
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "updated_at": "2026-12-07T01:54:48.996906+00:00"
+    }
+  ],
+  "project": {
+    "active_page_id": "acc76c3dddcd4d7db86311ec1db2af02",
+    "created_at": "2026-12-07T01:54:48.996906+00:00",
+    "id": "515982227abb48dcacf52a41299f18d2",
+    "name": "[白芷/白龙妃角色画像】",
+    "updated_at": "2026-12-07T02:25:34.536983+00:00"
+  },
+  "references": [
+    {
+      "asset": {
+        "created_at": "2026-12-07T02:23:18.569147+00:00",
+        "download_url": "/api/assets/ef15badace9846879d7b59e80681d4dc/download",
+        "height": 1536,
+        "id": "ef15badace9846879d7b59e80681d4dc",
+        "name": "竖版3:4，东方玄幻厚涂写实角色定妆画像。参考图只用作同一人物的",
+        "params": {
+          "model": "gpt-image-2.6-sunburst",
+          "n": 1,
+          "quality": "high",
+          "ratio": "3:4",
+          "size": "1152x1536"
+        },
+        "parent_asset_id": null,
+        "prompt": "竖版3:4，东方玄幻厚涂写实角色定妆画像。参考图只用作同一人物的面部、发冠、白玉龙角、墨黑银绣宫装、东海龙宫氛围和绘画质感。白芷，又称白龙妃，东海龙宫贵妃，东方妖族白龙血脉化形，外貌约三十七八岁，是成熟高贵美妇而非少女。自然半身站姿，从完整冠顶到腰下，微侧身，双手在腰前自然相叠，空手，不带听雪剑或其他武器，不使用引雪法术。目光平静而有威仪，立体柔和的脸部骨相，保留轻微眼尾岁月纹理，低饱和朱唇，鬓角浅银色细鳞。乌黑高髻夹少量银丝，一对小巧枝状白玉龙角，珍珠垂链与银质发冠。墨黑交领丝绸宫装，宽袖，精致银线绣白龙与海浪，珍珠肩饰与玉扣，布料深黑但保留可辨的褶皱和层次。幽蓝龙宫立柱虚化，水波反光克制；微暖的主光照面，深青蓝与墨黑衬出白玉和银饰。自然皮肤质感，油画厚涂、写实比例、古典肖像氛围，面部是第一视觉焦点。无文字、标题、水印、边框。",
+        "source": "generated",
+        "url": "/api/assets/ef15badace9846879d7b59e80681d4dc/file",
+        "width": 1152
+      },
+      "asset_id": "ef15badace9846879d7b59e80681d4dc",
+      "created_at": "2026-12-07T02:23:18.570136+00:00",
+      "id": "3306607c7de742c88f1267f03dfc28c5",
+      "name": "竖版3:4，东方玄幻厚涂写实角色定妆画像。参考图只用作同一人物的",
+      "note": "",
+      "origin": "generated",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "updated_at": "2026-12-07T02:23:18.570136+00:00"
+    },
+    {
+      "asset": {
+        "created_at": "2026-12-07T02:22:14.233555+00:00",
+        "download_url": "/api/assets/5d7b5bc480dd43968b7ccbb52b46a135/download",
+        "height": 1792,
+        "id": "5d7b5bc480dd43968b7ccbb52b46a135",
+        "name": "合并图片",
+        "params": {
+          "op": "merge",
+          "output_height": 1792,
+          "output_width": 2200,
+          "source_asset_ids": [
+            "0cac01e805f74ccb895594f80e3e65d1",
+            "9624da2c37a64e41852a70d429f2ade1"
+          ],
+          "source_item_ids": [
+            "901a2170c70341adb551a40a3b938415",
+            "09c449f4457f445da060eb51230b2823"
+          ]
+        },
+        "parent_asset_id": null,
+        "prompt": null,
+        "source": "edited",
+        "url": "/api/assets/5d7b5bc480dd43968b7ccbb52b46a135/file",
+        "width": 2200
+      },
+      "asset_id": "5d7b5bc480dd43968b7ccbb52b46a135",
+      "created_at": "2026-12-07T02:22:14.233555+00:00",
+      "id": "2280ee3925d544bcb85edbbf65fa2738",
+      "name": "合并图片",
+      "note": "",
+      "origin": "edited",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "updated_at": "2026-12-07T02:22:14.233555+00:00"
+    },
+    {
+      "asset": {
+        "created_at": "2026-12-07T02:01:34.187304+00:00",
+        "download_url": "/api/assets/9624da2c37a64e41852a70d429f2ade1/download",
+        "height": 1792,
+        "id": "9624da2c37a64e41852a70d429f2ade1",
+        "name": "以原图的白芷为同一角色，重构为9:16竖构图东方玄幻厚涂写实全身",
+        "params": {
+          "model": "gpt-image-2.6-sunburst",
+          "quality": "high",
+          "size": "1008x1792",
+          "tool": "expand"
+        },
+        "parent_asset_id": "0cac01e805f74ccb895594f80e3e65d1",
+        "prompt": "以原图的白芷为同一角色，重构为9:16竖构图东方玄幻厚涂写实全身定妆图：拉远镜头，从白玉龙角与珍珠冠顶到双脚、整幅衣摆及下方少许地面均完整可见。延续原图三十七八岁成熟容貌、从容威仪、银丝乌发高髻、黑色银绣交领宫装、银龙海浪纹、珍珠链和玉腰扣，合理延展原服饰为有层次的墨黑长裙与绣纹鞋。白芷稳稳站立，身体略向一侧转，右手在身侧将出鞘的听雪剑扬起，剑身斜伸向画面侧上方的留白，左手袖袍随转身扬起但不挡面部。长剑严格参考附图实物造型：冰蓝晶簇剑首、墨蓝缠柄、银黑分岔弧形护手，中央为蓝晶雪花，细直银蓝剑身带精细霜纹；剑柄、剑刃和剑尖全都在画面内，不复制参考设定稿的标注、题签、水印或文字，剑上刻字仅表现成淡淡的抽象刻纹。少量冰晶和纤细冰蓝雪气沿剑轨向上回旋，衣袍顺势扬起，人物神态依旧从容。保留幽深东海龙宫、水纹冷光和原图古典厚涂质感，脸部清晰，黑色衣料仍有光泽和细节。不要添加敌人、战斗或伤害场景，不添加任何画面文字。",
+        "source": "edited",
+        "url": "/api/assets/9624da2c37a64e41852a70d429f2ade1/file",
+        "width": 1008
+      },
+      "asset_id": "9624da2c37a64e41852a70d429f2ade1",
+      "created_at": "2026-12-07T02:01:34.188549+00:00",
+      "id": "120b65e634fa41d2a26f29186c0b5249",
+      "name": "以原图的白芷为同一角色，重构为9:16竖构图东方玄幻厚涂写实全身",
+      "note": "",
+      "origin": "edited",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "updated_at": "2026-12-07T02:01:34.188549+00:00"
+    },
+    {
+      "asset": {
+        "created_at": "2026-12-07T01:59:49.727595+00:00",
+        "download_url": "/api/assets/ffb0cac041114683a9eecb200eb39138/download",
+        "height": 1280,
+        "id": "ffb0cac041114683a9eecb200eb39138",
+        "name": "听雪剑.png",
+        "params": {},
+        "parent_asset_id": null,
+        "prompt": null,
+        "source": "uploaded",
+        "url": "/api/assets/ffb0cac041114683a9eecb200eb39138/file",
+        "width": 1920
+      },
+      "asset_id": "ffb0cac041114683a9eecb200eb39138",
+      "created_at": "2026-12-07T01:59:49.729702+00:00",
+      "id": "2a8b457893cc4e1db83fe0412be288ad",
+      "name": "听雪剑.png",
+      "note": "",
+      "origin": "uploaded",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "updated_at": "2026-12-07T01:59:49.729702+00:00"
+    },
+    {
+      "asset": {
+        "created_at": "2026-12-07T01:57:54.738324+00:00",
+        "download_url": "/api/assets/0cac01e805f74ccb895594f80e3e65d1/download",
+        "height": 1536,
+        "id": "0cac01e805f74ccb895594f80e3e65d1",
+        "name": "仅更改白龙妃的衣服配色：把宫装主体布料，包括交领衣身、宽袖以及可",
+        "params": {
+          "model": "gpt-image-2.6-sunburst",
+          "quality": "high",
+          "size": "1152x1536",
+          "tool": "quick"
+        },
+        "parent_asset_id": "06c6260f7c0e4b9286e4389b950331e7",
+        "prompt": "仅更改白龙妃的衣服配色：把宫装主体布料，包括交领衣身、宽袖以及可见的内衬，改为墨黑，允许受光处有自然低饱和冷灰高光，保持丝绸厚涂材质、原有剪裁、纹理、褶皱与层次，不要把深色衣料处理成纯黑色块。保留原有银线刺绣、珍珠饰件、玉扣原色。严格保持角色面貌年龄、神态、发型、冠饰、白色龙角、姿势、手部、构图、背景和光照不变，不添加文字或新元素。",
+        "source": "edited",
+        "url": "/api/assets/0cac01e805f74ccb895594f80e3e65d1/file",
+        "width": 1152
+      },
+      "asset_id": "0cac01e805f74ccb895594f80e3e65d1",
+      "created_at": "2026-12-07T01:57:54.739668+00:00",
+      "id": "621a37d3ee3445c696891eb22b8668ab",
+      "name": "仅更改白龙妃的衣服配色：把宫装主体布料，包括交领衣身、宽袖以及可",
+      "note": "",
+      "origin": "edited",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "updated_at": "2026-12-07T01:57:54.739668+00:00"
+    },
+    {
+      "asset": {
+        "created_at": "2026-12-07T01:55:44.775954+00:00",
+        "download_url": "/api/assets/06c6260f7c0e4b9286e4389b950331e7/download",
+        "height": 1536,
+        "id": "06c6260f7c0e4b9286e4389b950331e7",
+        "name": "一张东方玄幻游戏角色定妆画像，厚涂写实数字绘画，竖构图。角色白芷",
+        "params": {
+          "model": "gpt-image-2.6-sunburst",
+          "n": 1,
+          "quality": "high",
+          "ratio": "3:4",
+          "size": "1152x1536"
+        },
+        "parent_asset_id": null,
+        "prompt": "一张东方玄幻游戏角色定妆画像，厚涂写实数字绘画，竖构图。角色白芷，号白龙妃，东海龙宫的贵妃，东方妖族白龙血脉化形，外貌约三十七八岁的成熟高贵美妇，并非少女。半身站姿，从头顶到腰线下方，完整保留冠饰、双肩与腰带；微侧身、正视观者，双手在腰前端庄交叠，不持武器。脸部骨相清晰，略长的眉眼，眼尾有细微自然岁月纹理，肤色温润玉白，低饱和朱唇，神情从容而有威仪。乌发盘成东方宫廷高髻，几缕银丝；髻后露出一对小巧的白玉质感枝状东方龙角，与银丝珍珠冠有清楚的视觉区分；鬓边只有极少细小半透明的银白鳞片，人类面貌为主。华贵端庄的银白交领宫装，内衬淡青，宽袖，银线织绣海水与盘龙纹，珍珠垂饰，玉质腰扣，服饰层次清晰。低饱和的珍珠白、雾青、深海蓝配色，冷环境光中有温暖微光照亮脸部。背景为虚化幽深的东海龙宫，暗青立柱与柔和水波投影，安静留白，不与轮廓争抢。古典油画般厚涂笔触，皮肤与丝绸材质写实，面部为最清晰焦点，光影克制。不添加文字、题签、水印、边框，不画成动漫、照片或3D渲染。",
+        "source": "generated",
+        "url": "/api/assets/06c6260f7c0e4b9286e4389b950331e7/file",
+        "width": 1152
+      },
+      "asset_id": "06c6260f7c0e4b9286e4389b950331e7",
+      "created_at": "2026-12-07T01:55:44.777384+00:00",
+      "id": "ef76754db1964ef9a106b3849928b61e",
+      "name": "一张东方玄幻游戏角色定妆画像，厚涂写实数字绘画，竖构图。角色白芷",
+      "note": "",
+      "origin": "generated",
+      "project_id": "515982227abb48dcacf52a41299f18d2",
+      "updated_at": "2026-12-07T01:55:44.777384+00:00"
+    }
+  ]
+}

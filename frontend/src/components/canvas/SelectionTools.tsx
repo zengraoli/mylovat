@@ -11,6 +11,7 @@ import {
   Loader2,
   MoreHorizontal,
   Palette,
+  Plus,
   RotateCcw,
   RotateCw,
   Scissors,
@@ -36,6 +37,8 @@ interface Props {
   mode: EditMode
   onMode: (mode: EditMode) => void
   onSame: () => void
+  onAddReference: () => void
+  onTransform: (op: 'flip_h' | 'flip_v' | 'rotate_cw' | 'rotate_ccw') => Promise<void>
   onToast: (text: string, type?: 'error' | 'success') => void
   cropRect: { x: number; y: number; w: number; h: number }
   onCropRect: (r: { x: number; y: number; w: number; h: number }) => void
@@ -46,7 +49,7 @@ interface Props {
   onAdjust: (settings: AdjustSettings) => void
 }
 
-export default function SelectionTools({ item, fontSize, mode, onMode, onSame, onToast, cropRect, onCropRect, onCropApply, busy, setBusy, adjust, onAdjust }: Props) {
+export default function SelectionTools({ item, fontSize, mode, onMode, onSame, onAddReference, onTransform, onToast, cropRect, onCropRect, onCropApply, busy, setBusy, adjust, onAdjust }: Props) {
   const [instruction, setInstruction] = useState('')
   const [ratio, setRatio] = useState('3:2')
   const capabilities = useStore((s) => s.capabilities)
@@ -56,7 +59,7 @@ export default function SelectionTools({ item, fontSize, mode, onMode, onSame, o
   const running = useRef(false)
 
   const run = async (fn: () => Promise<any>) => {
-    if (busy || running.current) return
+    if (busy || running.current || item.locked) return
     running.current = true
     setBusy(true)
     try {
@@ -93,8 +96,8 @@ export default function SelectionTools({ item, fontSize, mode, onMode, onSame, o
         {mainTools.map((tool) => (
           <button
             key={tool.key}
-            title={tool.key === 'enhance' ? '选择模型高清或本地快速放大' : tool.label}
-            disabled={busy}
+            title={item.locked ? '图片已锁定，请先解锁' : tool.key === 'enhance' ? '选择模型高清或本地快速放大' : tool.label}
+            disabled={busy || item.locked}
             className={`flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-2 py-1.5 disabled:opacity-40 ${
               mode === tool.key ? 'bg-accent text-primary' : 'text-muted-foreground hover:bg-card hover:text-foreground'
             }`}
@@ -109,7 +112,7 @@ export default function SelectionTools({ item, fontSize, mode, onMode, onSame, o
         ))}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button title="更多图片工具" disabled={busy} className="flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded px-2 py-1.5 text-muted-foreground hover:bg-card hover:text-foreground disabled:opacity-40">
+            <button title={item.locked ? '图片已锁定，请先解锁' : '更多图片工具'} disabled={busy || item.locked} className="flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded px-2 py-1.5 text-muted-foreground hover:bg-card hover:text-foreground disabled:opacity-40">
               <MoreHorizontal className="size-4" />
             </button>
           </DropdownMenuTrigger>
@@ -121,6 +124,9 @@ export default function SelectionTools({ item, fontSize, mode, onMode, onSame, o
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
+        <button title="加入下一次对话参考" aria-label="加入参考" className="flex shrink-0 cursor-pointer items-center gap-1 rounded px-2 py-1.5 text-primary hover:bg-accent" onClick={onAddReference}>
+          <Plus className="size-3.5" /><span className="hidden xl:inline">参考</span>
+        </button>
         <div className="mx-1 h-4 w-px bg-border" />
         <button title="画同款" className="cursor-pointer rounded px-2 py-1.5 text-muted-foreground hover:bg-card hover:text-foreground" onClick={onSame}>
           <Copy className="size-3.5" />
@@ -177,16 +183,16 @@ export default function SelectionTools({ item, fontSize, mode, onMode, onSame, o
 
       {mode === 'transform' && (
         <div className="flex items-center gap-1 rounded-lg border border-border bg-popover p-1.5 shadow-xl">
-          <Button variant="ghost" size="sm" onClick={() => run(() => api.transformItem(item.id, { op: 'flip_h' }))}>
+          <Button variant="ghost" size="sm" onClick={() => run(() => onTransform('flip_h'))}>
             <FlipHorizontal2 /> 水平翻转
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => run(() => api.transformItem(item.id, { op: 'flip_v' }))}>
+          <Button variant="ghost" size="sm" onClick={() => run(() => onTransform('flip_v'))}>
             <FlipVertical2 /> 垂直翻转
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => run(() => api.transformItem(item.id, { op: 'rotate_cw' }))}>
+          <Button variant="ghost" size="sm" onClick={() => run(() => onTransform('rotate_cw'))}>
             <RotateCw /> 旋转90°
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => run(() => api.transformItem(item.id, { op: 'rotate_ccw' }))}>
+          <Button variant="ghost" size="sm" onClick={() => run(() => onTransform('rotate_ccw'))}>
             <RotateCcw /> 反向90°
           </Button>
         </div>

@@ -30,7 +30,7 @@ const pages: CanvasPage[] = [
 function item(id: string, pageId: string, status: CanvasItem['status'] = 'ready'): CanvasItem {
   return {
     id, project_id: 'p1', page_id: pageId, asset_id: 'a1', name: '图片', x: 0, y: 0,
-    width: 100, height: 100, z: 1, group_id: null, status, error: null, payload: {},
+    width: 100, height: 100, z: 1, group_id: null, hidden: false, locked: false, status, error: null, payload: {},
     asset: { id: 'a1' } as CanvasItem['asset'],
   }
 }

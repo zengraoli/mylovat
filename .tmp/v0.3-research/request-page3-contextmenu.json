@@ -1,0 +1,1 @@
+{"action":"evaluate","args":{"code":"document.querySelector('[data-page-row-id=\"18:2\"] button').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:150,clientY:185}))"},"session":"mylovart-v03-research"}

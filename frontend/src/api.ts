@@ -64,6 +64,10 @@ export const api = {
     req<{ items: CanvasItem[] }>(`/api/pages/${pageId}/groups/${groupId}`, json('DELETE')),
   duplicateItems: (pageId: string, itemIds: string[]) =>
     req<{ items: CanvasItem[] }>(`/api/pages/${pageId}/items/duplicate`, json('POST', { item_ids: itemIds })),
+  pasteItems: (pageId: string, body: { items: unknown[]; anchor: { x: number; y: number }; placement: 'pointer' | 'offset' }) =>
+    req<{ items: CanvasItem[] }>(`/api/pages/${pageId}/items/paste`, json('POST', body)),
+  reorderItems: (pageId: string, itemIds: string[], operation: 'move_up' | 'move_down' | 'bring_to_front' | 'send_to_back') =>
+    req<{ items: CanvasItem[]; changed: boolean }>(`/api/pages/${pageId}/items/reorder`, json('POST', { item_ids: itemIds, operation })),
   deleteItems: (pageId: string, itemIds: string[]) =>
     req<{ removed_ids: string[] }>(`/api/pages/${pageId}/items/delete`, json('POST', { item_ids: itemIds })),
   mergeItems: (pageId: string, itemIds: string[]) =>
@@ -82,6 +86,8 @@ export const api = {
   uploadUrl: (pid: string, url: string, pageId?: string) =>
     req<{ item: CanvasItem }>(`/api/projects/${pid}/upload_url`, json('POST', { url, page_id: pageId })),
   getReferences: (pid: string, params = '') => req<{ references: ProjectReference[] }>(`/api/projects/${pid}/references${params}`),
+  referenceFromAsset: (pid: string, assetId: string) =>
+    req<{ reference: ProjectReference }>(`/api/projects/${pid}/references/from-asset`, json('POST', { asset_id: assetId })),
   uploadReferences: async (pid: string, files: File[]) =>
     uploadRequest(pid, 'references/upload', files) as Promise<{ references: ProjectReference[] }>,
   addReferenceUrl: (pid: string, url: string) =>

@@ -1,0 +1,28 @@
+{
+  "path": "D:\\myproject\\opensource\\lovart\\.tmp\\v0.3-research\\api-foreground.png",
+  "format": "PNG",
+  "size": [
+    1024,
+    1024
+  ],
+  "mode": "foreground",
+  "alpha_extrema": [
+    0,
+    254
+  ],
+  "response_keys": [
+    "background",
+    "created",
+    "data",
+    "output_format",
+    "quality",
+    "safety_identifier",
+    "size",
+    "usage"
+  ],
+  "item_keys": [
+    "b64_json",
+    "generation_id"
+  ],
+  "elapsed_seconds": 10.03
+}

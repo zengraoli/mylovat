@@ -21,7 +21,7 @@ const item = {
 
 function renderTools(overrides: Partial<Parameters<typeof SelectionTools>[0]> = {}) {
   const props: Parameters<typeof SelectionTools>[0] = {
-    item, fontSize: 14, mode: null, onMode: vi.fn(), onSame: vi.fn(), onToast: vi.fn(),
+    item, fontSize: 14, mode: null, onMode: vi.fn(), onSame: vi.fn(), onAddReference: vi.fn(), onTransform: vi.fn(), onToast: vi.fn(),
     cropRect: { x: 0, y: 0, w: 100, h: 100 }, onCropRect: vi.fn(), onCropApply: vi.fn(),
     busy: false, setBusy: vi.fn(), adjust: DEFAULT_ADJUST, onAdjust: vi.fn(), ...overrides,
   }

@@ -8,7 +8,7 @@ import type { CanvasItem } from '@/types'
 function imageItem(params: Record<string, any>): CanvasItem {
   return {
     id: 'i1', project_id: 'p1', page_id: 'page1', asset_id: 'a1', name: '图', x: 0, y: 0,
-    width: 1536, height: 864, z: 1, group_id: null, status: 'ready', error: null, payload: {},
+    width: 1536, height: 864, z: 1, group_id: null, hidden: false, locked: false, status: 'ready', error: null, payload: {},
     asset: {
       id: 'a1', name: '图', width: 1536, height: 864, source: 'generated', prompt: '提示词', params,
       parent_asset_id: null, url: '', download_url: '', created_at: '',

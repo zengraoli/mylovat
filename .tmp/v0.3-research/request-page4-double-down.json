@@ -1,0 +1,1 @@
+{"action":"cdp","args":{"method":"Input.dispatchMouseEvent","params":{"type":"mousePressed","x":150,"y":217,"button":"left","clickCount":2}},"session":"mylovart-v03-research"}

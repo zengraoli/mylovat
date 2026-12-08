@@ -7,7 +7,7 @@ import { defaultImageSettings, useStore, type Draft } from '@/store'
 import type { CanvasItem, CanvasView, ImageSettings } from '@/types'
 import { placeholderDimensions } from '@/lib/imageSettings'
 import { middlePanView, wheelView } from '@/lib/canvasGestures'
-import { expandSelectionForGroups, idsInMarquee, isEditableTarget, itemsInSelectionOrder, normalizeMarquee, type Point } from '@/lib/canvasSelection'
+import { canMoveSelection, expandSelectionForGroups, idsInMarquee, isEditableTarget, itemsInSelectionOrder, normalizeMarquee, selectionForImageDrag, type Point } from '@/lib/canvasSelection'
 import { DEFAULT_ADJUST, type AdjustSettings } from '@/lib/imageAdjust'
 import { alignItems, distributeItems, selectionBounds, tidyItems, type Alignment, type Distribution, type PositionChange } from '@/lib/canvasLayout'
 import { ungroupSelectedItems } from '@/lib/ungroup'
@@ -19,6 +19,9 @@ import SelectionTools, { type EditMode } from './SelectionTools'
 import MultiSelectionTools from './MultiSelectionTools'
 import CenteredFloatingPanel from './CenteredFloatingPanel'
 import ImageInfoCard from './ImageInfoCard'
+import CanvasContextMenu, { type CanvasMenuAction } from './CanvasContextMenu'
+import { clipboardPayload, copyCanvasItems, getCanvasClipboard, keyboardPastePlacement } from '@/lib/canvasClipboard'
+import { commandForShortcut, selectionForContextMenu } from '@/lib/canvasMenu'
 
 type Tool = 'select' | 'pan' | 'generate'
 
@@ -39,6 +42,7 @@ function ImageNode({
   adjust,
   nodeRef,
   onClick,
+  onContextMenu,
   onDragStart,
   onDragMove,
   onDragEnd,
@@ -49,6 +53,7 @@ function ImageNode({
   adjust?: AdjustSettings | null
   nodeRef: (node: Konva.Image | null) => void
   onClick: (e: Konva.KonvaEventObject<MouseEvent>) => void
+  onContextMenu: (e: Konva.KonvaEventObject<MouseEvent>) => void
   onDragStart: (e: Konva.KonvaEventObject<DragEvent>) => void
   onDragMove: (e: Konva.KonvaEventObject<DragEvent>) => void
   onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => void
@@ -83,6 +88,7 @@ function ImageNode({
       height={item.height}
       draggable={draggable}
       onClick={onClick}
+      onContextMenu={onContextMenu}
       onTap={onClick as any}
       onDragStart={onDragStart}
       onDragMove={onDragMove}
@@ -124,6 +130,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
   const [pickRef, setPickRef] = useState(false)
   const [crop, setCrop] = useState<{ itemId: string; x: number; y: number; w: number; h: number } | null>(null)
   const [marquee, setMarquee] = useState<{ start: Point; current: Point; shift: boolean } | null>(null)
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; world: Point; ids: string[] } | null>(null)
 
   const containerRef = useRef<HTMLDivElement>(null)
   const nodeRefs = useRef(new Map<string, Konva.Image>())
@@ -143,6 +150,10 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
   const setView = useCallback((update: CanvasView | ((current: CanvasView) => CanvasView)) => {
     setPageView(pageId, update)
   }, [pageId, setPageView])
+  const closeContextMenu = useCallback(() => {
+    setContextMenu(null)
+    requestAnimationFrame(() => containerRef.current?.focus({ preventScroll: true }))
+  }, [])
 
   const stopMiddlePan = useCallback(() => {
     if (!middlePan.current) return
@@ -209,7 +220,12 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     setInfoId(null)
     marqueeRef.current = null
     setMarquee(null)
-  }, [pageId])
+    setContextMenu(null)
+  }, [pageId, projectId])
+
+  useEffect(() => {
+    if (contextMenu && contextMenu.ids.some((id) => !items.some((item) => item.id === id))) setContextMenu(null)
+  }, [items, contextMenu])
 
   useEffect(() => {
     if (!draft || !project?.image_settings) return
@@ -244,7 +260,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
 
   useEffect(() => {
     if (trRef.current) {
-      const nodes = selectedIds.map((id) => nodeRefs.current.get(id)).filter(Boolean) as Konva.Node[]
+      const nodes = selectedIds.filter((id) => items.some((item) => item.id === id && !item.locked && !item.hidden)).map((id) => nodeRefs.current.get(id)).filter(Boolean) as Konva.Node[]
       trRef.current.nodes(mode ? [] : nodes)
     }
   }, [selectedIds, items, mode])
@@ -274,11 +290,13 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
 
   const onWheel = (e: Konva.KonvaEventObject<WheelEvent>) => {
     e.evt.preventDefault()
+    closeContextMenu()
     const pointer = e.target.getStage()?.getPointerPosition() || { x: 0, y: 0 }
     setView((current) => wheelView(current, e.evt, pointer))
   }
 
   const onStageMouseDown = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    if (e.evt.button !== 2) closeContextMenu()
     if (e.evt.button === 1) {
       e.evt.preventDefault()
       e.cancelBubble = true
@@ -324,11 +342,17 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     )
   }
 
-  const onImageDragStart = (_e: Konva.KonvaEventObject<DragEvent>, item: CanvasItem) => {
-    const ids = item.group_id
-      ? expandSelectionForGroups(items, [item.id])
-      : selectedIds.includes(item.id) ? expandSelectionForGroups(items, selectedIds) : [item.id]
+  const onImageDragStart = (e: Konva.KonvaEventObject<DragEvent>, item: CanvasItem) => {
+    const ids = selectionForImageDrag(items, selectedIds, item.id)
     setSelection(ids, pageId)
+    if (!canMoveSelection(items, ids)) {
+      dragSnapshot.current.clear()
+      e.target.stopDrag()
+      e.target.position({ x: item.x, y: item.y })
+      e.target.scale({ x: 1, y: 1 })
+      toast('锁定或隐藏图片不能移动，请先解锁或显示')
+      return
+    }
     dragSnapshot.current = new Map(
       items.filter((candidate) => ids.includes(candidate.id) && candidate.status === 'ready')
         .map((candidate) => [candidate.id, { x: candidate.x, y: candidate.y, width: candidate.width, height: candidate.height }]),
@@ -350,7 +374,31 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     }
   }
 
+  const restoreCanvasNodes = useCallback((snapshots: CanvasItem[]) => {
+    for (const item of snapshots) {
+      const node = nodeRefs.current.get(item.id)
+      if (node) {
+        node.position({ x: item.x, y: item.y })
+        node.scale({ x: 1, y: 1 })
+        node.width(item.width)
+        node.height(item.height)
+      }
+      const outline = selectionRefs.current.get(item.id)
+      if (outline) outline.position({ x: item.x - 3, y: item.y - 3 })
+    }
+  }, [])
+
   const applyPositions = useCallback(async (label: string, positions: PositionChange[], snapshots = items) => {
+    const targets = positions.flatMap((position) => {
+      const item = items.find((candidate) => candidate.id === position.id)
+      return item ? [item] : []
+    })
+    if (targets.some((item) => item.locked || item.hidden)) {
+      restoreCanvasNodes(snapshots)
+      toast('锁定或隐藏图片不能移动，请先解锁或显示')
+      try { await reloadPage() } catch { /* 节点已按操作前快照恢复 */ }
+      return
+    }
     const beforeById = new Map(snapshots.map((item) => [item.id, item]))
     const changes = positions.flatMap((position) => {
       const item = items.find((candidate) => candidate.id === position.id)
@@ -367,11 +415,12 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
       useStore.getState().setItems(pageId, result.items)
       record(label, changes)
     } catch (error) {
+      restoreCanvasNodes(snapshots)
       await reportFailure(error)
     } finally {
       setBusy(false)
     }
-  }, [items, pageId, record, reportFailure])
+  }, [items, pageId, record, reloadPage, reportFailure, restoreCanvasNodes, toast])
 
   const onImageDragEnd = async (e: Konva.KonvaEventObject<DragEvent>, item: CanvasItem) => {
     const start = dragSnapshot.current.get(item.id)
@@ -421,15 +470,19 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     }
   }
 
-  const deleteSelected = async () => {
+  const deleteSelected = async (label = '删除图片') => {
     const targets = items.filter((i) => selectedIds.includes(i.id) && i.status === 'ready')
     if (!targets.length || busy) return
+    if (targets.some((item) => item.locked)) {
+      toast('所选图片包含锁定项，请先解锁')
+      return
+    }
     targets.forEach((item) => useStore.getState().removeItem(item.id, pageId))
     setSelection([], pageId)
     setBusy(true)
     try {
       await api.deleteItems(pageId, targets.map((item) => item.id))
-      record('删除图片', targets.map((item) => ({ id: item.id, before: item, after: null })))
+      record(label, targets.map((item) => ({ id: item.id, before: item, after: null })))
     } catch (error) {
       await reportFailure(error)
     } finally {
@@ -455,6 +508,10 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
 
   const createSelectedGroup = async () => {
     if (selected.length < 2 || busy) return
+    if (selected.some((item) => item.locked || item.hidden)) {
+      toast('锁定或隐藏图片不能编组，请先解锁或显示')
+      return
+    }
     setBusy(true)
     try {
       const result = await api.createGroup(pageId, selected.map((item) => item.id))
@@ -475,6 +532,10 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
   const ungroupSelected = async () => {
     const groupId = selected[0]?.group_id
     if (!groupId || busy) return
+    if (selected.some((item) => item.locked || item.hidden)) {
+      toast('锁定或隐藏图片不能解除编组，请先解锁或显示')
+      return
+    }
     setBusy(true)
     try {
       await ungroupSelectedItems(pageId, selected)
@@ -487,6 +548,10 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
 
   const mergeSelected = async () => {
     if (selected.length < 2 || busy) return
+    if (selected.some((item) => item.locked || item.hidden)) {
+      toast('合并图层至少需要两张可见且未锁定的图片')
+      return
+    }
     const targets = [...selected]
     setBusy(true)
     try {
@@ -507,10 +572,11 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
   }
 
   const downloadSelected = async () => {
-    if (!selected.length || busy) return
+    const targets = selected.filter((item) => !item.hidden)
+    if (!targets.length || busy) return
     setBusy(true)
     try {
-      const blob = await api.downloadSelection(pageId, selected.map((item) => item.id))
+      const blob = await api.downloadSelection(pageId, targets.map((item) => item.id))
       const url = URL.createObjectURL(blob)
       const anchor = document.createElement('a')
       anchor.href = url
@@ -524,33 +590,171 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     }
   }
 
+  const copySelected = () => {
+    const targets = itemsInSelectionOrder(items, selectedIds)
+    if (!copyCanvasItems(projectId, pageId, targets)) toast('没有可复制的图片')
+  }
+
+  const cutSelected = async () => {
+    const targets = itemsInSelectionOrder(items, selectedIds)
+    if (targets.some((item) => item.locked)) {
+      toast('所选图片包含锁定项，请先解锁')
+      return
+    }
+    if (copyCanvasItems(projectId, pageId, targets)) await deleteSelected('剪切图片')
+  }
+
+  const pasteInternal = async (world?: Point) => {
+    const snapshot = getCanvasClipboard(projectId)
+    if (!snapshot || busy) return
+    const placement = world ? { anchor: world, placement: 'pointer' as const } : keyboardPastePlacement(projectId)
+    if (!placement) return
+    setBusy(true)
+    try {
+      const result = await api.pasteItems(pageId, { items: clipboardPayload(snapshot), ...placement })
+      result.items.forEach((item) => useStore.getState().upsertItem(item))
+      record('粘贴图片', result.items.map((item) => ({ id: item.id, before: null, after: item })))
+      setSelection(result.items.map((item) => item.id), pageId)
+    } catch (error) {
+      await reportFailure(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const reorderSelected = async (operation: 'move_up' | 'move_down' | 'bring_to_front' | 'send_to_back') => {
+    const targets = selected.filter((item) => !item.hidden)
+    if (!targets.length || busy) return
+    if (selected.some((item) => item.locked || item.hidden)) {
+      toast('锁定或隐藏图片不能调整层级，请先解锁或显示')
+      return
+    }
+    setBusy(true)
+    try {
+      const result = await api.reorderItems(pageId, targets.map((item) => item.id), operation)
+      if (result.changed) {
+        const afterById = new Map(result.items.map((item) => [item.id, item]))
+        const changes = items.flatMap((before) => {
+          const after = afterById.get(before.id)
+          return after && after.z !== before.z ? [{ id: before.id, before, after }] : []
+        })
+        record('调整图层顺序', changes)
+      }
+      useStore.getState().setItems(pageId, result.items)
+    } catch (error) {
+      await reportFailure(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggleItemsFlag = async (field: 'hidden' | 'locked') => {
+    const targets = itemsInSelectionOrder(items, selectedIds)
+    if (!targets.length || busy) return
+    if (field === 'hidden' && targets.some((item) => item.locked)) {
+      toast('请先解锁，再调整显示状态')
+      return
+    }
+    const value = field === 'hidden' ? targets.some((item) => !item.hidden) : targets.some((item) => !item.locked)
+    setBusy(true)
+    try {
+      const result = await api.batchUpdateItems(pageId, targets.map((item) => ({ id: item.id, [field]: value })))
+      const afterById = new Map(result.items.map((item) => [item.id, item]))
+      const changes = targets.flatMap((before) => {
+        const after = afterById.get(before.id)
+        return after ? [{ id: before.id, before, after }] : []
+      })
+      useStore.getState().setItems(pageId, result.items)
+      record(field === 'hidden' ? (value ? '隐藏图片' : '显示图片') : (value ? '锁定图片' : '解锁图片'), changes)
+      if (field === 'hidden' && value && targets.length > 1) {
+        setSelection(selectedIds.filter((id) => !targets.some((item) => item.id === id)), pageId)
+      }
+      if (field === 'locked' && value) setMode(null)
+    } catch (error) {
+      await reportFailure(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const transformSelected = async (op: 'flip_h' | 'flip_v' | 'rotate_cw' | 'rotate_ccw') => {
+    const target = selected.length === 1 && !selected[0].hidden ? selected[0] : null
+    if (!target || target.locked) {
+      toast('请选择一张可见且未锁定的图片')
+      throw new Error('图片当前不可变换')
+    }
+    const result = await api.transformItem(target.id, { op })
+    useStore.getState().upsertItem(result)
+    record(op === 'flip_h' ? '水平翻转' : op === 'flip_v' ? '垂直翻转' : '旋转图片', [{ id: result.id, before: null, after: result }])
+    setSelection([result.id], pageId)
+  }
+
+  const sendSelectedToConversation = async () => {
+    const add = useStore.getState().addAssetToConversation
+    const assetIds = Array.from(new Set(itemsInSelectionOrder(items, selectedIds).map((item) => item.asset_id).filter(Boolean))) as string[]
+    let succeeded = 0
+    for (const assetId of assetIds) {
+      try {
+        await add(projectId, assetId)
+        succeeded += 1
+      } catch {}
+    }
+    if (succeeded) toast(`已加入 ${succeeded} 张参考图，仅用于下一次发送`, 'success')
+    if (succeeded < assetIds.length) toast(`${assetIds.length - succeeded} 张图片加入参考失败`)
+  }
+
   const onKeyDown = (e: React.KeyboardEvent) => {
     const target = e.target as HTMLElement
     if (isEditableTarget(target)) return
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
-      e.preventDefault()
-      setSelection(items.filter((item) => item.status === 'ready' && item.asset).map((item) => item.id), pageId)
-    } else if (e.key === 'Delete' || e.key === 'Backspace') {
-      e.preventDefault()
-      deleteSelected()
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
-      e.preventDefault()
-      duplicateSelected()
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
-      e.preventDefault()
-      undo(pageId)
-    } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
-      e.preventDefault()
-      redo(pageId)
-    } else if (e.key === 'Escape') {
+    if (e.key === 'Escape') {
+      closeContextMenu()
       setMarquee(null)
       setSelection([], pageId)
       changeMode(null)
       setDraft(null)
       setTool('select')
       setPickRef(false)
+      return
     }
+    if (mode) return
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+      e.preventDefault()
+      setSelection(items.filter((item) => item.status === 'ready' && item.asset && !item.hidden).map((item) => item.id), pageId)
+      return
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      e.preventDefault()
+      undo(pageId)
+      return
+    }
+    if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
+      e.preventDefault()
+      redo(pageId)
+      return
+    }
+    const command = commandForShortcut(e.nativeEvent)
+    if (!command || command === 'paste') return
+    e.preventDefault()
+    if (command === 'copy') copySelected()
+    else if (command === 'cut') void cutSelected()
+    else if (command === 'duplicate') void duplicateSelected()
+    else if (command === 'delete') void deleteSelected()
+    else if (command === 'group') void createSelectedGroup()
+    else if (command === 'ungroup') void ungroupSelected()
+    else if (command === 'merge') void mergeSelected()
+    else if (command === 'tidy') {
+      if (selected.length > 1) void applyPositions('自动整理', tidyItems(selected))
+    }
+    else if (command === 'toggle-hidden') void toggleItemsFlag('hidden')
+    else if (command === 'toggle-locked') void toggleItemsFlag('locked')
+    else void reorderSelected(command)
   }
+
+  useEffect(() => {
+    const handler = () => { void pasteInternal() }
+    window.addEventListener('mylovart:canvas-paste', handler)
+    return () => window.removeEventListener('mylovart:canvas-paste', handler)
+  }, [projectId, pageId, items, selectedIds, busy])
 
   const placeDraft = (wx: number, wy: number) => {
     const [w, h] = placeholderDimensions(imageSettings.size)
@@ -611,6 +815,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
 
   const onImageClick = (e: Konva.KonvaEventObject<MouseEvent>, item: CanvasItem) => {
     e.cancelBubble = true
+    if (e.evt.button !== 0) return
     if (suppressClick.current || isMiddlePanning) return
     if (pickRef && item.asset_id && draft) {
       if (!draft.reference_asset_ids.includes(item.asset_id)) {
@@ -630,6 +835,45 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     }
     setMode(null)
     setInfoId(null)
+  }
+
+  const onImageContextMenu = (e: Konva.KonvaEventObject<MouseEvent>, item: CanvasItem) => {
+    e.evt.preventDefault()
+    e.cancelBubble = true
+    if (item.status !== 'ready' || !item.asset) return
+    const ids = selectionForContextMenu(items, selectedIds, item)
+    setSelection(ids, pageId)
+    setMode(null)
+    setInfoId(null)
+    const rect = containerRef.current?.getBoundingClientRect()
+    const localX = rect ? e.evt.clientX - rect.left : 0
+    const localY = rect ? e.evt.clientY - rect.top : 0
+    setContextMenu({
+      x: e.evt.clientX,
+      y: e.evt.clientY,
+      world: { x: (localX - view.x) / view.scale, y: (localY - view.y) / view.scale },
+      ids,
+    })
+  }
+
+  const onMenuAction = (action: CanvasMenuAction) => {
+    if (action === 'copy') copySelected()
+    else if (action === 'cut') void cutSelected()
+    else if (action === 'paste' && contextMenu) void pasteInternal(contextMenu.world)
+    else if (action === 'duplicate') void duplicateSelected()
+    else if (action === 'send') void sendSelectedToConversation()
+    else if (action === 'group') void createSelectedGroup()
+    else if (action === 'ungroup') void ungroupSelected()
+    else if (action === 'merge') void mergeSelected()
+    else if (action === 'tidy' && selected.length > 1) void applyPositions('自动整理', tidyItems(selected))
+    else if (action === 'toggle-hidden') void toggleItemsFlag('hidden')
+    else if (action === 'toggle-locked') void toggleItemsFlag('locked')
+    else if (action === 'delete') void deleteSelected()
+    else if (action === 'download') {
+      if (selected.length === 1 && selected[0].asset) window.open(selected[0].asset.download_url, '_blank')
+      else void downloadSelected()
+    } else if (action === 'flip_h' || action === 'flip_v') void transformSelected(action).catch(() => {})
+    else if (['move_up', 'move_down', 'bring_to_front', 'send_to_back'].includes(action)) void reorderSelected(action as 'move_up' | 'move_down' | 'bring_to_front' | 'send_to_back')
   }
 
   const onSameStyle = (item: CanvasItem) => {
@@ -671,6 +915,12 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     <div
       ref={containerRef}
       className="relative h-full w-full overflow-hidden bg-background outline-none"
+      data-selection-count={selectedIds.length}
+      data-item-count={items.length}
+      data-item-positions={JSON.stringify(Object.fromEntries(items.map((item) => [item.id, [item.x, item.y]])))}
+      data-hidden-count={items.filter((item) => item.hidden).length}
+      data-locked-count={items.filter((item) => item.locked).length}
+      data-busy={busy ? 'true' : 'false'}
       tabIndex={0}
       onKeyDown={onKeyDown}
       onMouseEnter={() => focusCanvas(true)}
@@ -689,6 +939,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
         scaleX={view.scale}
         scaleY={view.scale}
         draggable={tool === 'pan' && !isMiddlePanning}
+        onDragStart={closeContextMenu}
         onDragEnd={(e) => {
           if (!isMiddlePanning && e.target === e.target.getStage()) setView((v) => ({ ...v, x: e.target.x(), y: e.target.y() }))
         }}
@@ -702,21 +953,44 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
         <Layer>
           {items.map((item) =>
             item.status === 'ready' && item.asset ? (
-              <ImageNode
-                key={item.id}
-                item={item}
-                selected={selectedIds.includes(item.id)}
-                adjust={mode === 'adjust' && single?.id === item.id ? adjust : null}
-                draggable={tool === 'select' && !isMiddlePanning && !mode && !draft && !busy}
-                nodeRef={(node) => {
-                  if (node) nodeRefs.current.set(item.id, node)
-                  else nodeRefs.current.delete(item.id)
-                }}
-                onClick={(e) => onImageClick(e, item)}
-                onDragStart={(e) => onImageDragStart(e, item)}
-                onDragMove={(e) => onImageDragMove(e, item)}
-                onDragEnd={(e) => onImageDragEnd(e, item)}
-              />
+              item.hidden ? (
+                <Group key={item.id} x={item.x} y={item.y}>
+                  <Rect
+                    width={item.width}
+                    height={item.height}
+                    fill="#171C22"
+                    stroke="#7F8C99"
+                    strokeWidth={2 / Math.max(view.scale, 0.05)}
+                    dash={[10 / Math.max(view.scale, 0.05), 7 / Math.max(view.scale, 0.05)]}
+                    onClick={(e) => {
+                      e.cancelBubble = true
+                      if (e.evt.button !== 0) return
+                      const selected = selectedIds.length === 1 && selectedIds[0] === item.id
+                      onImageClick(e, item)
+                      if (selected) void toggleItemsFlag('hidden')
+                    }}
+                    onContextMenu={(e) => onImageContextMenu(e, item)}
+                  />
+                  <Text width={item.width} height={item.height} align="center" verticalAlign="middle" text="已隐藏\n再次点击显示 · 右键查看更多" fontSize={16 / Math.max(view.scale, 0.05)} fill="#929DA8" listening={false} />
+                </Group>
+              ) : (
+                <ImageNode
+                  key={item.id}
+                  item={item}
+                  selected={selectedIds.includes(item.id)}
+                  adjust={mode === 'adjust' && single?.id === item.id ? adjust : null}
+                  draggable={tool === 'select' && !isMiddlePanning && !mode && !draft && !busy && !item.locked}
+                  nodeRef={(node) => {
+                    if (node) nodeRefs.current.set(item.id, node)
+                    else nodeRefs.current.delete(item.id)
+                  }}
+                  onClick={(e) => onImageClick(e, item)}
+                  onContextMenu={(e) => onImageContextMenu(e, item)}
+                  onDragStart={(e) => onImageDragStart(e, item)}
+                  onDragMove={(e) => onImageDragMove(e, item)}
+                  onDragEnd={(e) => onImageDragEnd(e, item)}
+                />
+              )
             ) : item.status === 'generating' ? (
               <GeneratingNode key={item.id} item={item} job={Object.values(jobs).find((job) => job.item_ids.includes(item.id))} zoom={view.scale} />
             ) : (
@@ -844,7 +1118,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
         </CenteredFloatingPanel>
       )}
 
-      {single && singleScreen && !infoItem && mode !== 'erase' && (
+      {single && !single.hidden && singleScreen && !infoItem && mode !== 'erase' && (
         <CenteredFloatingPanel
           anchorX={singleScreen.x + single.width * view.scale / 2}
           top={Math.max(8, singleScreen.y - 44 - (mode ? 8 : 0))}
@@ -856,6 +1130,8 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
             mode={mode}
             onMode={changeMode}
             onSame={() => onSameStyle(single)}
+            onAddReference={() => { if (single.asset_id) void useStore.getState().addAssetToConversation(projectId, single.asset_id).catch(() => {}) }}
+            onTransform={transformSelected}
             onToast={toast}
             cropRect={crop ? { x: crop.x * (single.asset!.width / single.width), y: crop.y * (single.asset!.height / single.height), w: crop.w * (single.asset!.width / single.width), h: crop.h * (single.asset!.height / single.height) } : { x: 0, y: 0, w: 0, h: 0 }}
             onCropRect={(r) => {
@@ -961,6 +1237,16 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
           </div>
         )
       })}
+
+      {contextMenu && (
+        <CanvasContextMenu
+          items={itemsInSelectionOrder(items, contextMenu.ids)}
+          point={{ x: contextMenu.x, y: contextMenu.y }}
+          canPaste={Boolean(getCanvasClipboard(projectId))}
+          onAction={onMenuAction}
+          onClose={closeContextMenu}
+        />
+      )}
 
       <div className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-border bg-popover p-1.5 shadow-xl">
         {[

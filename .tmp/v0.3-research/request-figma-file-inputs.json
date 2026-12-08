@@ -1,0 +1,1 @@
+{"action":"evaluate","args":{"code":"JSON.stringify(Array.from(document.querySelectorAll('input[type=file]')).map(e=>({accept:e.accept,html:e.outerHTML})))"},"session":"mylovart-v03-research"}

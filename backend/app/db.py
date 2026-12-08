@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS items (
     height REAL NOT NULL,
     z INTEGER NOT NULL DEFAULT 0,
     group_id TEXT,
+    hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0, 1)),
+    locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0, 1)),
     status TEXT NOT NULL DEFAULT 'ready',
     error TEXT,
     payload TEXT,
@@ -143,6 +145,9 @@ def backup_database(conn: sqlite3.Connection, version="v03") -> Path:
     target = sqlite3.connect(str(path))
     try:
         conn.backup(target)
+        integrity = target.execute("PRAGMA integrity_check").fetchone()[0]
+        if integrity != "ok":
+            raise RuntimeError(f"数据库备份完整性检查失败：{integrity}")
     finally:
         target.close()
     return path
@@ -196,6 +201,8 @@ def init_db():
         backup_database(conn, "v03")
     elif version < 4:
         backup_database(conn, "v03")
+    elif version < 5:
+        backup_database(conn, "v04")
     conn.executescript(SCHEMA)
     for table, column, declaration in (
         ("projects", "active_page_id", "TEXT"),
@@ -203,6 +210,8 @@ def init_db():
         ("assets", "name", "TEXT NOT NULL DEFAULT ''"),
         ("items", "page_id", "TEXT"),
         ("items", "group_id", "TEXT"),
+        ("items", "hidden", "INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0, 1))"),
+        ("items", "locked", "INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0, 1))"),
         ("jobs", "page_id", "TEXT"),
         ("jobs", "started_at", "TEXT"),
     ):
@@ -211,6 +220,7 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_pages_project_position ON pages(project_id, position);
         CREATE INDEX IF NOT EXISTS idx_items_project_page ON items(project_id, page_id);
         CREATE INDEX IF NOT EXISTS idx_items_page_group ON items(page_id, group_id);
+        CREATE INDEX IF NOT EXISTS idx_items_page_order ON items(page_id, z, created_at, id);
         CREATE INDEX IF NOT EXISTS idx_jobs_project_page_status ON jobs(project_id, page_id, status);
         CREATE INDEX IF NOT EXISTS idx_references_project_created ON project_references(project_id, created_at);
     """)
@@ -226,7 +236,7 @@ def init_db():
                     "UPDATE projects SET image_settings=? WHERE id=?",
                     (dumps(default_image_settings()), project_id),
                 )
-    conn.execute("PRAGMA user_version=4")
+    conn.execute("PRAGMA user_version=5")
     conn.commit()
 
 

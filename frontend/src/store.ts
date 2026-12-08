@@ -3,6 +3,7 @@ import { api } from './api'
 import { HistoryStack } from './history'
 import { expandSelectionForGroups } from './lib/canvasSelection'
 import { EMPTY_IMAGE_SETTINGS, profileFor, settingsForModel, validateImageSize } from './lib/imageSettings'
+import { mergeRefIds } from './lib/refs'
 import type { CanvasItem, CanvasPage, CanvasView, ComposerDraft, GenerateSettings, GenerationJob, GenerationMode, ImageCapabilities, ImageSettings, Message, Project, ProjectReference, Toast } from './types'
 
 export interface Draft extends GenerateSettings {
@@ -58,6 +59,7 @@ interface AppState {
   setSelection: (ids: string[], pageId?: string) => void
   setView: (pageId: string, update: CanvasView | ((view: CanvasView) => CanvasView)) => void
   addChatRef: (assetId: string) => void
+  addAssetToConversation: (projectId: string, assetId: string) => Promise<void>
   removeChatRef: (assetId: string) => void
   setDraft: (draft: Draft | null) => void
   loadReferences: () => Promise<void>
@@ -79,8 +81,24 @@ function readViews(pid: string): Record<string, CanvasView> {
   }
 }
 
+function readComposerDraft(pid: string): ComposerDraft | null {
+  try {
+    const value = JSON.parse(localStorage.getItem(`mylovart:composer-draft:v1:${pid}`) || 'null')
+    if (value?.version !== 1 || typeof value.prompt !== 'string' || !['agent', 'image'].includes(value.mode)) return null
+    return { mode: value.mode, prompt: value.prompt, n: Math.max(1, Math.min(4, Number(value.n) || 1)) }
+  } catch {
+    return null
+  }
+}
+
+function saveComposerDraft(pid: string, draft: ComposerDraft) {
+  try {
+    localStorage.setItem(`mylovart:composer-draft:v1:${pid}`, JSON.stringify({ version: 1, ...draft }))
+  } catch {}
+}
+
 function sortedItems(items: CanvasItem[]) {
-  return [...items].sort((a, b) => a.z - b.z)
+  return [...items].sort((a, b) => (a.z - b.z) || (a.created_at || '').localeCompare(b.created_at || '') || a.id.localeCompare(b.id))
 }
 
 export function defaultImageSettings(capabilities: ImageCapabilities | null): ImageSettings {
@@ -148,7 +166,7 @@ export const useStore = create<AppState>((set, get) => ({
       imageSizeError: null,
       composerDrafts: {
         ...get().composerDrafts,
-        [pid]: get().composerDrafts[pid] || { mode: 'agent', prompt: '', n: 1 },
+        [pid]: get().composerDrafts[pid] || readComposerDraft(pid) || { mode: 'agent', prompt: '', n: 1 },
       },
     })
   },
@@ -368,12 +386,16 @@ export const useStore = create<AppState>((set, get) => ({
 
   setSelection: (ids, pageId) => {
     const target = pageId || get().activePageId
-    if (target) set((state) => ({
-      selectedByPage: {
-        ...state.selectedByPage,
-        [target]: expandSelectionForGroups(state.itemsByPage[target] || [], ids),
-      },
-    }))
+    if (target) set((state) => {
+      const items = state.itemsByPage[target] || []
+      const singleHidden = ids.length === 1 && items.some((item) => item.id === ids[0] && item.hidden)
+      return {
+        selectedByPage: {
+          ...state.selectedByPage,
+          [target]: singleHidden ? ids : expandSelectionForGroups(items, ids),
+        },
+      }
+    })
   },
 
   setView: (pageId, update) => {
@@ -390,6 +412,24 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   addChatRef: (assetId) => set((state) => (state.chatRefIds.includes(assetId) ? {} : { chatRefIds: [...state.chatRefIds, assetId] })),
+  addAssetToConversation: async (projectId, assetId) => {
+    if (get().project?.id !== projectId) return
+    try {
+      let reference = get().references.find((item) => item.asset_id === assetId)
+      if (!reference) {
+        const result = await api.referenceFromAsset(projectId, assetId)
+        if (get().project?.id !== projectId) return
+        reference = result.reference
+        get().upsertReference(reference)
+      }
+      if (get().project?.id === projectId) {
+        set((state) => ({ chatRefIds: mergeRefIds(state.chatRefIds, [assetId]) }))
+      }
+    } catch (error: any) {
+      get().toast(error?.message || '加入参考失败，请重试')
+      throw error
+    }
+  },
   removeChatRef: (assetId) => set((state) => ({ chatRefIds: state.chatRefIds.filter((id) => id !== assetId) })),
   setDraft: (draft) => set({ draft }),
 
@@ -454,23 +494,26 @@ export const useStore = create<AppState>((set, get) => ({
   setComposerText: (prompt) => {
     const pid = get().project?.id
     if (!pid) return
-    set((state) => ({
-      composerDrafts: { ...state.composerDrafts, [pid]: { ...(state.composerDrafts[pid] || { mode: 'agent', n: 1 }), prompt } },
-    }))
+    const current = get().composerDrafts[pid] || { mode: 'agent' as const, n: 1 }
+    const draft = { ...current, prompt }
+    saveComposerDraft(pid, draft)
+    set((state) => ({ composerDrafts: { ...state.composerDrafts, [pid]: draft } }))
   },
   setComposerCount: (n) => {
     const pid = get().project?.id
     if (!pid) return
-    set((state) => ({
-      composerDrafts: { ...state.composerDrafts, [pid]: { ...(state.composerDrafts[pid] || { mode: 'agent', prompt: '' }), n } },
-    }))
+    const current = get().composerDrafts[pid] || { mode: 'agent' as const, prompt: '' }
+    const draft = { ...current, n }
+    saveComposerDraft(pid, draft)
+    set((state) => ({ composerDrafts: { ...state.composerDrafts, [pid]: draft } }))
   },
   setGenerationMode: (mode) => {
     const pid = get().project?.id
     if (!pid) return
-    set((state) => ({
-      composerDrafts: { ...state.composerDrafts, [pid]: { ...(state.composerDrafts[pid] || { prompt: '', n: 1 }), mode } },
-    }))
+    const current = get().composerDrafts[pid] || { prompt: '', n: 1 }
+    const draft = { ...current, mode }
+    saveComposerDraft(pid, draft)
+    set((state) => ({ composerDrafts: { ...state.composerDrafts, [pid]: draft } }))
   },
   setChatRefs: (chatRefIds) => set({ chatRefIds: Array.from(new Set(chatRefIds)) }),
   reuseItem: async (item) => {
@@ -490,6 +533,7 @@ export const useStore = create<AppState>((set, get) => ({
     if (!settings) return false
     const pid = project.id
     const count = typeof params.n === 'number' ? Math.max(1, Math.min(4, params.n)) : 1
+    saveComposerDraft(pid, { mode: 'image', prompt: asset.prompt || '', n: count })
     set((state) => ({
       composerDrafts: { ...state.composerDrafts, [pid]: { mode: 'image', prompt: asset.prompt || '', n: count } },
       chatRefIds: Array.from(new Set([
@@ -504,7 +548,7 @@ export const useStore = create<AppState>((set, get) => ({
     const project = get().project
     if (!project) return
     const result = await api.getReferences(project.id)
-    set({ references: result.references })
+    if (get().project?.id === project.id) set({ references: result.references })
   },
   upsertReference: (reference) =>
     set((state) => ({ references: [...state.references.filter((item) => item.id !== reference.id), reference] })),

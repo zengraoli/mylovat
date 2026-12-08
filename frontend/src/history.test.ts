@@ -110,6 +110,20 @@ describe('HistoryStack', () => {
     expect(vi.mocked(api.restoreItem).mock.calls[2][1].id).toBe('merged')
   })
 
+  it('显隐与锁定在同一复合历史中撤销和重做', async () => {
+    const stack = new HistoryStack()
+    const before = { ...item('i1'), hidden: false, locked: false }
+    const hidden = { ...item('i1'), hidden: true }
+    const locked = { ...item('i1'), hidden: true, locked: true }
+    stack.push({ label: '隐藏并锁定', changes: [{ id: 'i1', before, after: locked }] })
+    await stack.undo()
+    expect(api.batchUpdateItems).toHaveBeenCalledWith('page1', [expect.objectContaining({ hidden: false, locked: false })])
+    await stack.redo()
+    expect(api.batchUpdateItems).toHaveBeenLastCalledWith('page1', [expect.objectContaining({ hidden: true, locked: true })])
+    stack.push({ label: '显隐', changes: [{ id: 'i1', before, after: hidden }] })
+    expect(stack.past.length).toBe(2)
+  })
+
   it('多选操作作为一条历史', async () => {
     const stack = new HistoryStack()
     stack.push({

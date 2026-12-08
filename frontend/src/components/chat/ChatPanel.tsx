@@ -6,8 +6,11 @@ import type { Message } from '@/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import Composer from './Composer'
+import ConversationAssetThumbnail from './ConversationAssetThumbnail'
 
-export function ProcessLine({ msg }: { msg: Message }) {
+export function ProcessLine({ msg, projectId }: { msg: Message; projectId?: string }) {
+  const currentProjectId = useStore((state) => state.project?.id)
+  const resolvedProjectId = projectId || currentProjectId || ''
   const c = msg.content
   const [open, setOpen] = useState(Boolean(msg._live && c.summary))
   useEffect(() => {
@@ -64,8 +67,8 @@ export function ProcessLine({ msg }: { msg: Message }) {
       <div className="mt-1.5 flex gap-1.5">
         {c.status === 'running' &&
           (c.item_ids || []).map((id) => <div key={id} className="size-12 animate-pulse rounded bg-panel2" />)}
-        {c.status !== 'running' &&
-          (c.asset_ids || []).map((id) => <img key={id} src={`/api/assets/${id}/file`} className="size-12 rounded border border-border object-cover" />)}
+        {c.status !== 'running' && resolvedProjectId &&
+          (c.asset_ids || []).map((id) => <ConversationAssetThumbnail key={id} projectId={resolvedProjectId} assetId={id} name="Agent 生成图片" />)}
       </div>
     </div>
   )
@@ -238,7 +241,7 @@ function ErrorMessage({ msg, projectId }: { msg: Message; projectId: string }) {
 
 function MessageRow({ msg, projectId }: { msg: Message; projectId: string }) {
   const references = useStore((s) => s.references)
-  if (msg.kind === 'process') return <ProcessLine msg={msg} />
+  if (msg.kind === 'process') return <ProcessLine msg={msg} projectId={projectId} />
   if (msg.kind === 'questions') return <QuestionCard msg={msg} projectId={projectId} />
   if (msg.kind === 'sample') return <SampleCard msg={msg} projectId={projectId} />
   if (msg.kind === 'rejection') return <RejectionCard msg={msg} />
@@ -252,8 +255,8 @@ function MessageRow({ msg, projectId }: { msg: Message; projectId: string }) {
               {(msg.content.refs || []).map((id) => {
                 const reference = references.find((ref) => ref.asset_id === id)
                 return (
-                  <span key={id} className="rounded bg-panel2 px-1.5 py-0.5 text-xs text-primary" title={reference?.note || reference?.name}>
-                    ▧ {reference?.name || '图片'}{reference?.note ? ` · ${reference.note}` : ''}
+                  <span key={id} title={reference?.note || reference?.name}>
+                    <ConversationAssetThumbnail projectId={projectId} assetId={id} name={reference?.name || '用户参考图片'} />
                   </span>
                 )
               })}

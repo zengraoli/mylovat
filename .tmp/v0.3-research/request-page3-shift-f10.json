@@ -1,0 +1,1 @@
+{"action":"cdp","args":{"method":"Input.dispatchKeyEvent","params":{"type":"keyDown","key":"F10","code":"F10","windowsVirtualKeyCode":121,"modifiers":8}},"session":"mylovart-v03-research"}

@@ -1,0 +1,1 @@
+{"action":"cdp","args":{"method":"Input.dispatchKeyEvent","params":{"type":"keyDown","key":"End","code":"End","windowsVirtualKeyCode":35}},"session":"mylovart-v03-research"}
