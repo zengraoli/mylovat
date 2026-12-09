@@ -22,6 +22,7 @@ export interface ImageModel {
   supports_generate: boolean
   supports_edit: boolean
   supports_transparent: boolean
+  supports_markup: boolean
   transparent_preview?: boolean
 }
 
@@ -58,12 +59,62 @@ export interface CostEstimate {
   source: string
 }
 
+export interface ActualCost {
+  cost_usd: string | null
+  credits: string | null
+  cost_status: 'complete' | 'partial' | 'missing' | 'unpriced'
+  pricing_version: string
+  task_item_count: number
+}
+
+export interface AnnotationComment {
+  number: number
+  instruction: string
+}
+
+export interface AnnotationMetadata {
+  id: string
+  project_id: string
+  page_id: string
+  source_item_id: string
+  source_asset_id: string
+  comment_count: number
+}
+
+export interface PendingAnnotation {
+  sourceItemId: string
+  sourceAssetId: string
+  markup: Blob
+  comments: AnnotationComment[]
+  annotationId?: string
+}
+
 export interface ImageUsage {
   input_tokens?: number
   output_tokens?: number
   total_tokens?: number
   input_tokens_details?: Record<string, number>
   output_tokens_details?: Record<string, number>
+}
+
+export interface UsageCategory {
+  key: 'image' | 'agent_text' | 'deepseek_tool' | 'total'
+  label: string
+  event_count: number
+  input_tokens: number
+  output_tokens: number
+  cost_usd: string
+  credits: string
+  partial_count: number
+  unpriced_count: number
+}
+
+export interface UsageSummary {
+  mode: 'record_only'
+  pricing_version: string
+  credit_usd: string
+  categories: UsageCategory[]
+  total: UsageCategory
 }
 
 export interface Project {
@@ -160,7 +211,8 @@ export interface CanvasItem {
     estimated_seconds?: number
     moderation?: boolean
     origin?: 'direct' | 'agent'
-    tool?: 'quick' | 'expand' | 'remove_bg' | 'erase' | 'enhance_model'
+    tool?: 'quick' | 'expand' | 'remove_bg' | 'erase' | 'region_edit' | 'markup_edit' | 'enhance_model'
+    annotation_id?: string
     instruction?: string
     source_item_id?: string
     blur_asset_id?: string
@@ -191,6 +243,8 @@ export interface Message {
     text?: string
     refs?: string[]
     image_settings?: ImageSettings
+    annotation_id?: string
+    annotation?: AnnotationMetadata
     pkind?: 'thinking' | 'search' | 'generate'
     status?: 'running' | 'done' | 'failed' | 'waiting' | 'answered' | 'accepted'
     summary?: string

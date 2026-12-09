@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { CanvasItem } from '@/types'
 import { clampMenuPosition, mutationReason, selectionCapabilities, type CanvasCommand } from '@/lib/canvasMenu'
 
-export type CanvasMenuAction = CanvasCommand | 'send' | 'flip_h' | 'flip_v' | 'download'
+export type CanvasMenuAction = CanvasCommand | 'send' | 'annotate' | 'flip_h' | 'flip_v' | 'download'
 
 interface Props {
   items: CanvasItem[]
@@ -72,6 +72,7 @@ export default function CanvasContextMenu({ items, point, canPaste, onAction, on
       { action: 'toggle-locked', label: allLocked ? '解锁图片' : '锁定图片', shortcut: 'Ctrl+Shift+L', enabled: true },
     ],
     [
+      { action: 'annotate', label: '标定修改', enabled: items.length === 1 && capabilities.canMutate, reason: lockedReason || '请选择一张可见图片' },
       { action: 'flip_h', label: '水平翻转', enabled: items.length === 1 && capabilities.canMutate, reason: lockedReason || '请选择一张可见图片' },
       { action: 'flip_v', label: '垂直翻转', enabled: items.length === 1 && capabilities.canMutate, reason: lockedReason || '请选择一张可见图片' },
       { action: 'download', label: items.length > 1 ? '导出 ZIP' : '导出', enabled: capabilities.canExport, reason: '没有可导出的可见图片' },

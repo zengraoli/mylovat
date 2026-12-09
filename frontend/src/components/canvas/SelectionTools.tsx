@@ -15,6 +15,7 @@ import {
   RotateCcw,
   RotateCw,
   Scissors,
+  ScanSearch,
   Sparkles,
   Wand2,
   X,
@@ -29,7 +30,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { DEFAULT_ADJUST, type AdjustSettings } from '@/lib/imageAdjust'
 import EnhancePanel from './EnhancePanel'
 
-export type EditMode = 'quick' | 'expand' | 'enhance' | 'erase' | 'crop' | 'adjust' | 'transform' | null
+export type EditMode = 'quick' | 'expand' | 'enhance' | 'erase' | 'annotate' | 'crop' | 'adjust' | 'transform' | null
 
 interface Props {
   item: CanvasItem
@@ -75,6 +76,7 @@ export default function SelectionTools({ item, fontSize, mode, onMode, onSame, o
 
   const mainTools = [
     { key: 'quick', label: '快捷编辑', icon: Wand2 },
+    { key: 'annotate', label: '标定修改', icon: ScanSearch },
     { key: 'enhance', label: '变清晰', icon: Sparkles },
     { key: 'remove_bg', label: '去背景', icon: Scissors },
   ] as const

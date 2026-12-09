@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { Check, ChevronDown, ChevronRight, Copy, X } from 'lucide-react'
-import type { CanvasItem, CostEstimate, ImageUsage } from '@/types'
+import type { ActualCost, CanvasItem, CostEstimate, ImageUsage } from '@/types'
 import { useStore } from '@/store'
 import { Button } from '@/components/ui/button'
 
-const TOOL_LABELS: Record<string, string> = { quick: '快捷编辑', expand: '扩图改比例', remove_bg: '去背景', erase: '智能消除', enhance_model: '模型高清' }
+const TOOL_LABELS: Record<string, string> = { quick: '快捷编辑', expand: '扩图改比例', remove_bg: '去背景', erase: '智能消除', region_edit: '选区修改', markup_edit: '圈选修改', enhance_model: '模型高清' }
 
 function costText(cost?: CostEstimate): string {
   if (!cost) return '未记录'
@@ -20,6 +20,7 @@ export default function ImageInfoCard({ item, onClose, onSame }: { item: CanvasI
   if (!asset) return null
   const params = asset.params || {}
   const usage = params.usage as ImageUsage | undefined
+  const actualCost = params.actual_cost as ActualCost | undefined
   const requestedQuality = params.requested_quality ?? params.quality
   const rows: [string, string][] = [
     ['模型', capabilities?.models[params.model]?.label || params.model || '未记录'],
@@ -56,10 +57,16 @@ export default function ImageInfoCard({ item, onClose, onSame }: { item: CanvasI
           <p className="flex justify-between gap-3"><span className="text-dim">请求尺寸</span><span>{params.requested_size || params.size || '未记录'}</span></p>
           <p className="flex justify-between gap-3"><span className="text-dim">比例</span><span>{params.ratio || '未记录'}</span></p>
           <p className="flex justify-between gap-3"><span className="text-dim">预计输出费用</span><span>{costText(params.cost_estimate)}</span></p>
+          {actualCost ? (
+            <p className="flex justify-between gap-3"><span className="text-dim">{actualCost.task_item_count > 1 ? `本任务 ${actualCost.task_item_count} 张合计` : actualCost.cost_status === 'partial' ? '已知费用' : '本次实际费用'}</span><span className="text-right">{actualCost.cost_usd === null ? '费用不完整' : `$${Number(actualCost.cost_usd).toFixed(6)} · ${Number(actualCost.credits).toFixed(2)} 积分`}</span></p>
+          ) : params.model && <p className="flex justify-between gap-3"><span className="text-dim">本次实际费用</span><span>未记录</span></p>}
           <p className="flex justify-between gap-3"><span className="text-dim">输入 token</span><span>{usage?.input_tokens ?? '未记录'}</span></p>
           <p className="flex justify-between gap-3"><span className="text-dim">输出 token</span><span>{usage?.output_tokens ?? '未记录'}</span></p>
           <p className="flex justify-between gap-3"><span className="text-dim">总 token</span><span>{usage?.total_tokens ?? '未记录'}</span></p>
-          <p className="pt-1 leading-5 text-dim">估算仅含图像输出；没有可信账单，不显示实际扣费。</p>
+          {actualCost?.cost_status === 'partial' && <p className="pt-1 leading-5 text-[#F6C177]">完整 usage 缺失，仅显示可确认的已知费用。</p>}
+          {actualCost?.cost_status === 'missing' && <p className="pt-1 leading-5 text-[#F6C177]">费用不完整：接口未返回完整 usage。</p>}
+          {params.tool === 'markup_edit' && <p className="pt-1 leading-5 text-dim">圈选评论用于语义定位，不保证圈外像素完全不变。</p>}
+          <p className="pt-1 leading-5 text-dim">估算仅含图像输出，不含输入和 Agent。实际费用由 usage 换算并记录，本版不扣费。</p>
         </div>
       )}
       {onSame && <Button variant="secondary" size="sm" className="mt-3 w-full" onClick={onSame}><Copy />画同款</Button>}

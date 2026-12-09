@@ -79,7 +79,7 @@ def test_v02_to_v03_group_migration_backup_and_idempotency(tmp_path, monkeypatch
 
     db.init_db()
     assert db.query_one("SELECT group_id FROM items WHERE id='i2'")["group_id"] is None
-    assert db.get_db().execute("PRAGMA user_version").fetchone()[0] == 5
+    assert db.get_db().execute("PRAGMA user_version").fetchone()[0] == 6
     backups = list((data_dir / "backups").glob("app-v03-*.db"))
     assert len(backups) == 1
     with sqlite3.connect(backups[0]) as backup:
@@ -117,7 +117,7 @@ def test_v03_to_v04_image_settings_backup_and_idempotency(tmp_path, monkeypatch)
     settings = db.loads(db.query_one("SELECT image_settings FROM projects WHERE id='p3'")["image_settings"], {})
     assert settings["model"] == "gpt-image-2.6-sunburst"
     assert settings["size"] == "1024x1024" and settings["complexity"] == "high"
-    assert db.get_db().execute("PRAGMA user_version").fetchone()[0] == 5
+    assert db.get_db().execute("PRAGMA user_version").fetchone()[0] == 6
     backups = list((data_dir / "backups").glob("app-v03-*.db"))
     assert len(backups) == 1
     with sqlite3.connect(backups[0]) as backup:
@@ -161,7 +161,7 @@ def test_v04_to_v05_visibility_lock_backup_and_idempotency(tmp_path, monkeypatch
     db.init_db()
     item = db.query_one("SELECT * FROM items WHERE id='i4'")
     assert item["hidden"] == 0 and item["locked"] == 0 and item["z"] == 7 and item["group_id"] == "old-group"
-    assert db.get_db().execute("PRAGMA user_version").fetchone()[0] == 5
+    assert db.get_db().execute("PRAGMA user_version").fetchone()[0] == 6
     backups = list((data_dir / "backups").glob("app-v04-*.db"))
     assert len(backups) == 1
     with sqlite3.connect(backups[0]) as backup:
@@ -174,4 +174,44 @@ def test_v04_to_v05_visibility_lock_backup_and_idempotency(tmp_path, monkeypatch
     item = db.query_one("SELECT hidden,locked FROM items WHERE id='i4'")
     assert (item["hidden"], item["locked"]) == (1, 1)
     assert len(list((data_dir / "backups").glob("app-v04-*.db"))) == 1
+    db.close_db()
+
+
+
+def test_v05_to_v06_usage_annotations_backup_and_idempotency(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    monkeypatch.setattr(Config, "DATA_DIR", data_dir)
+    db.close_db()
+    conn = sqlite3.connect(data_dir / "app.db")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(db.SCHEMA)
+    conn.execute("DROP TABLE image_annotations")
+    conn.execute("DROP TABLE usage_events")
+    conn.execute("PRAGMA user_version=5")
+    ts = "2026-01-01T00:00:00+00:00"
+    conn.execute(
+        "INSERT INTO projects (id,name,ask_count,active_page_id,image_settings,created_at,updated_at) VALUES ('p5','v05',0,'page5',NULL,?,?)",
+        (ts, ts),
+    )
+    conn.execute(
+        "INSERT INTO pages (id,project_id,name,position,created_at,updated_at) VALUES ('page5','p5','页面 1',1,?,?)",
+        (ts, ts),
+    )
+    conn.execute("INSERT INTO messages VALUES ('m5','p5',1,'user','text','{\"text\":\"保留对话\"}',?)", (ts,))
+    conn.commit()
+    conn.close()
+
+    db.init_db()
+    assert db.get_db().execute("PRAGMA user_version").fetchone()[0] == 6
+    assert db.query_one("SELECT content FROM messages WHERE id='m5'") is not None
+    assert db.query("SELECT * FROM usage_events") == []
+    backups = list((data_dir / "backups").glob("app-v05-*.db"))
+    assert len(backups) == 1
+    with sqlite3.connect(backups[0]) as backup:
+        assert backup.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert backup.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert backup.execute("SELECT content FROM messages WHERE id='m5'").fetchone()[0]
+    db.init_db()
+    assert len(list((data_dir / "backups").glob("app-v05-*.db"))) == 1
     db.close_db()

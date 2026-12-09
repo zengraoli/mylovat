@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import { ArrowUp, ChevronDown, ImagePlus, Settings2, Square, X } from 'lucide-react'
+import { ArrowUp, ChevronDown, ImagePlus, MessageSquareText, Settings2, Square, X } from 'lucide-react'
 import { api } from '@/api'
 import { defaultImageSettings, useStore } from '@/store'
 import { Textarea } from '@/components/ui/textarea'
@@ -33,6 +33,8 @@ export default function Composer({ projectId }: { projectId: string }) {
   const sizeError = useStore((s) => s.imageSizeError)
   const setSizeError = useStore((s) => s.setImageSizeError)
   const composer = useStore((s) => s.composerDrafts[projectId] || DEFAULT_DRAFT)
+  const annotationDraft = useStore((s) => s.annotationDraft)
+  const setAnnotationDraft = useStore((s) => s.setAnnotationDraft)
   const setText = useStore((s) => s.setComposerText)
   const setCount = useStore((s) => s.setComposerCount)
   const setMode = useStore((s) => s.setGenerationMode)
@@ -70,7 +72,11 @@ export default function Composer({ projectId }: { projectId: string }) {
 
   const send = async () => {
     const needsText = mode === 'image'
-    if ((needsText ? !text.trim() : !text.trim() && refIds.length === 0) || busy || submitLock.current || uploading || uploadingRef.current || (mode === 'agent' && agentRunning) || !activePageId || sizeError || !capabilities) return
+    if (mode === 'image' && annotationDraft) {
+      toast('图片标注需要通过 Agent 发送，请切换工作方式')
+      return
+    }
+    if ((needsText ? !text.trim() : !text.trim() && refIds.length === 0 && !annotationDraft) || busy || submitLock.current || uploading || uploadingRef.current || (mode === 'agent' && agentRunning) || !activePageId || sizeError || !capabilities) return
     submitLock.current = true
     setBusy(true)
     const snapshot: ImageSettings = { ...settings }
@@ -83,11 +89,19 @@ export default function Composer({ projectId }: { projectId: string }) {
           reference_asset_ids: refsSnapshot, page_id: activePageId,
         })
       } else {
-        await api.sendMessage(projectId, promptSnapshot, refsSnapshot, activePageId, snapshot)
+        let annotationId = annotationDraft?.annotationId
+        if (annotationDraft && !annotationId) {
+          const result = await api.createAnnotation(projectId, annotationDraft.sourceItemId, annotationDraft.markup, annotationDraft.comments)
+          annotationId = result.annotation.id
+          setAnnotationDraft({ ...annotationDraft, annotationId })
+        }
+        if (annotationId) await api.sendMessage(projectId, promptSnapshot, refsSnapshot, activePageId, snapshot, annotationId)
+        else await api.sendMessage(projectId, promptSnapshot, refsSnapshot, activePageId, snapshot)
       }
       if (mode === 'agent') {
         setText('')
         chatRefIds.forEach(removeChatRef)
+        setAnnotationDraft(null)
       }
     } catch (error: any) {
       toast(error.message)
@@ -99,6 +113,14 @@ export default function Composer({ projectId }: { projectId: string }) {
 
   return (
     <div className="border-t border-border p-3">
+      {annotationDraft && (
+        <div className="mb-2 flex items-center gap-2 rounded-lg border border-border bg-panel2 p-1.5 text-xs" data-testid="annotation-draft">
+          <img src={`/api/assets/${annotationDraft.sourceAssetId}/file`} alt="标注原图" className="size-10 rounded object-cover" />
+          <MessageSquareText className="size-3.5 shrink-0 text-primary" />
+          <span className="min-w-0 flex-1 truncate">图片标注·{annotationDraft.comments.length} 条说明</span>
+          <button title="移除图片标注" aria-label="移除图片标注" className="cursor-pointer rounded p-1 text-dim hover:text-foreground" onClick={() => setAnnotationDraft(null)}><X className="size-3.5" /></button>
+        </div>
+      )}
       {refIds.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1">
           {refIds.map((id) => {
@@ -175,7 +197,7 @@ export default function Composer({ projectId }: { projectId: string }) {
             {(mode === 'image' || !agentRunning) && (
               <button
                 title={mode === 'image' ? '生成' : '发送'}
-                disabled={busy || uploading || Boolean(sizeError) || !capabilities || (mode === 'image' ? !text.trim() : !text.trim() && refIds.length === 0)}
+                disabled={busy || uploading || Boolean(sizeError) || !capabilities || (mode === 'image' ? !text.trim() : !text.trim() && refIds.length === 0 && !annotationDraft)}
                 className="flex size-8 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground disabled:opacity-30"
                 onClick={send}
               ><ArrowUp className="size-4" /></button>

@@ -25,8 +25,18 @@ def masks_dir() -> Path:
     return d
 
 
+def annotations_dir() -> Path:
+    d = Config.DATA_DIR / "annotations"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def asset_path(asset: dict) -> Path:
     return assets_dir() / asset["filename"]
+
+
+def annotation_path(annotation: dict) -> Path:
+    return annotations_dir() / annotation["project_id"] / annotation["filename"]
 
 
 # ---------- projects ----------
@@ -106,7 +116,8 @@ def delete_project(pid):
             (assets_dir() / a["filename"]).unlink(missing_ok=True)
         except OSError:
             pass
-    for table in ("items", "messages", "jobs", "agent_items", "project_references", "pages", "assets", "projects"):
+    shutil.rmtree(annotations_dir() / pid, ignore_errors=True)
+    for table in ("items", "messages", "jobs", "agent_items", "project_references", "image_annotations", "usage_events", "pages", "assets", "projects"):
         db.execute(f"DELETE FROM {table} WHERE {'id' if table == 'projects' else 'project_id'}=?", (pid,))
 
 
@@ -405,7 +416,7 @@ def update_item(iid, publish=True, **fields):
 
 def cleanup_item_mask(item):
     payload = db.loads(item["payload"], {})
-    if payload.get("tool") != "erase":
+    if payload.get("tool") not in ("erase", "region_edit"):
         return
     filename = payload.get("mask_filename")
     if isinstance(filename, str) and filename and Path(filename).name == filename:
@@ -421,6 +432,44 @@ def delete_item(iid, publish=True):
     touch_project(it["project_id"])
     if publish:
         bus.publish(it["project_id"], "item.deleted", {"id": iid, "page_id": it["page_id"]})
+
+
+# ---------- annotations ----------
+
+def create_annotation(pid, page_id, source_item_id, filename, comments, annotation_id=None):
+    annotation_id = annotation_id or db.new_id()
+    db.execute(
+        "INSERT INTO image_annotations (id, project_id, page_id, source_item_id, filename, comments, created_at) VALUES (?,?,?,?,?,?,?)",
+        (annotation_id, pid, page_id, source_item_id, filename, db.dumps(comments), db.now()),
+    )
+    return get_annotation(annotation_id)
+
+
+def get_annotation(annotation_id):
+    row = db.query_one("SELECT * FROM image_annotations WHERE id=?", (annotation_id,))
+    if row:
+        row["comments"] = db.loads(row["comments"], [])
+    return row
+
+
+def annotation_to_dict(annotation):
+    source = get_item(annotation["source_item_id"])
+    return {
+        "id": annotation["id"],
+        "project_id": annotation["project_id"],
+        "page_id": annotation["page_id"],
+        "source_item_id": annotation["source_item_id"],
+        "source_asset_id": source["asset_id"] if source else None,
+        "comment_count": len(annotation["comments"]),
+    }
+
+
+def delete_annotation(annotation_id):
+    annotation = get_annotation(annotation_id)
+    if not annotation:
+        return
+    db.execute("DELETE FROM image_annotations WHERE id=?", (annotation_id,))
+    annotation_path(annotation).unlink(missing_ok=True)
 
 
 # ---------- jobs ----------

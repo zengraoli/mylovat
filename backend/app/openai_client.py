@@ -139,8 +139,12 @@ class OpenAIClient:
             body["background"] = background
         return self._request("POST", "/v1/images/generations", json_body=body).json()
 
-    def edit_images(self, prompt, image_paths, size, quality, n=1, background="opaque", output_format=None, mask_path=None, complexity=None):
-        """改图；传入 mask_path 时只提交单张源图和选区，且禁止自动重试。"""
+    def edit_images(self, prompt, image_paths, size, quality, n=1, background="opaque", output_format=None, mask_path=None, complexity=None, markup_path=None):
+        """改图；mask 与 markup 互斥，两者都只允许单图单结果且禁止自动重试。"""
+        if mask_path and markup_path:
+            raise ValueError("mask 与 markup 不能在同一次请求中使用")
+        if (mask_path or markup_path) and (len(image_paths) != 1 or n != 1):
+            raise ValueError("选区或标注修改只支持一张源图和一个结果")
         data = {
             "model": self.image_model,
             "prompt": prompt,
@@ -166,13 +170,15 @@ class OpenAIClient:
                     handles.append(handle)
                     files.append(("image[]", (f"image{i}.png", handle, "image/png")))
             if mask_path:
-                if len(image_paths) != 1 or n != 1:
-                    raise ValueError("选区消除只支持一张源图和一个结果")
                 handle = open(mask_path, "rb")
                 handles.append(handle)
                 files["mask"] = ("mask.png", handle, "image/png")
+            if markup_path:
+                handle = open(markup_path, "rb")
+                handles.append(handle)
+                files["markup"] = ("markup.png", handle, "image/png")
             return self._request(
-                "POST", "/v1/images/edits", data=data, files=files, allow_retries=not mask_path,
+                "POST", "/v1/images/edits", data=data, files=files, allow_retries=not (mask_path or markup_path),
             ).json()
         finally:
             for handle in handles:

@@ -1,4 +1,4 @@
-import type { CanvasItem, CanvasPage, CostEstimate, GenerateSettings, GenerationJob, ImageCapabilities, ImageComplexity, ImageQuality, ImageSettings, Message, Project, ProjectReference } from './types'
+import type { AnnotationComment, AnnotationMetadata, CanvasItem, CanvasPage, CostEstimate, GenerateSettings, GenerationJob, ImageCapabilities, ImageComplexity, ImageQuality, ImageSettings, Message, Project, ProjectReference, UsageSummary } from './types'
 
 async function req<T>(url: string, options?: RequestInit): Promise<T> {
   const resp = await fetch(url, options)
@@ -32,7 +32,7 @@ async function uploadRequest(pid: string, path: string, files: File[], pageId?: 
   if (pageId) form.append('page_id', pageId)
   const resp = await fetch(`/api/projects/${pid}/${path}`, { method: 'POST', body: form })
   const data = await resp.json().catch(() => ({}))
-  if (!resp.ok) throw new Error(data.error || '上传失败')
+  if (!resp.ok) throw Object.assign(new Error(data.error || '上传失败'), { items: data.items || [], failedIndex: data.failed_index })
   return data
 }
 
@@ -48,6 +48,7 @@ export const api = {
     req<{ image_settings: ImageSettings; quality_reset: boolean }>(`/api/projects/${pid}/image-settings`, json('PATCH', settings)),
   estimateImageCost: (settings: ImageSettings & { n: number; operation?: string }) =>
     req<CostEstimate>('/api/image-cost/estimate', json('POST', settings)),
+  getUsageSummary: (projectId?: string) => req<UsageSummary>(projectId ? `/api/projects/${projectId}/usage` : '/api/usage/summary'),
   createPage: (pid: string) => req<{ page: CanvasPage; active_page_id: string }>(`/api/projects/${pid}/pages`, json('POST')),
   renamePage: (pageId: string, name: string) => req<CanvasPage>(`/api/pages/${pageId}`, json('PATCH', { name })),
   deletePage: (pageId: string) => req<{ active_page_id: string; pages: CanvasPage[]; project: Project }>(`/api/pages/${pageId}`, json('DELETE')),
@@ -111,8 +112,33 @@ export const api = {
     if (settings?.complexity) form.append('complexity', settings.complexity)
     return req<{ job_id: string; item_id: string }>(`/api/items/${id}/erase`, { method: 'POST', body: form })
   },
-  sendMessage: (pid: string, text: string, refAssetIds: string[], pageId?: string, imageSettings?: ImageSettings) =>
-    req(`/api/projects/${pid}/messages`, json('POST', { text, ref_asset_ids: refAssetIds, page_id: pageId, image_settings: imageSettings })),
+  regionEditItem: (id: string, mask: Blob, instruction: string, quality: ImageQuality = 'low', settings?: Partial<ImageSettings>) => {
+    const form = new FormData()
+    form.append('mask', mask, 'mask.png')
+    form.append('instruction', instruction)
+    form.append('quality', quality)
+    if (settings?.model) form.append('model', settings.model)
+    if (settings?.complexity) form.append('complexity', settings.complexity)
+    return req<{ job_id: string; item_id: string }>(`/api/items/${id}/region-edit`, { method: 'POST', body: form })
+  },
+  markupEditItem: (id: string, markup: Blob, comments: AnnotationComment[], quality: ImageQuality = 'low', settings?: Partial<ImageSettings>) => {
+    const form = new FormData()
+    form.append('markup', markup, 'markup.png')
+    form.append('comments', JSON.stringify(comments))
+    form.append('quality', quality)
+    if (settings?.model) form.append('model', settings.model)
+    if (settings?.complexity) form.append('complexity', settings.complexity)
+    return req<{ job_id: string; item_id: string; annotation_id: string }>(`/api/items/${id}/markup-edit`, { method: 'POST', body: form })
+  },
+  createAnnotation: (pid: string, sourceItemId: string, markup: Blob, comments: AnnotationComment[]) => {
+    const form = new FormData()
+    form.append('source_item_id', sourceItemId)
+    form.append('markup', markup, 'markup.png')
+    form.append('comments', JSON.stringify(comments))
+    return req<{ annotation: AnnotationMetadata }>(`/api/projects/${pid}/annotations`, { method: 'POST', body: form })
+  },
+  sendMessage: (pid: string, text: string, refAssetIds: string[], pageId?: string, imageSettings?: ImageSettings, annotationId?: string) =>
+    req(`/api/projects/${pid}/messages`, json('POST', { text, ref_asset_ids: refAssetIds, page_id: pageId, image_settings: imageSettings, annotation_id: annotationId })),
   retryAgent: (pid: string, pageId?: string) =>
     req(`/api/projects/${pid}/retry`, json('POST', { page_id: pageId })),
   answerQuestions: (pid: string, messageId: string, answers: { question: string; answer: string }[], skipped = false) =>

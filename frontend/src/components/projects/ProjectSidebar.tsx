@@ -2,6 +2,7 @@ import { Folder, Home, ImagePlus, PanelLeftClose, PanelLeftOpen, Plus } from 'lu
 import { Link, NavLink } from 'react-router-dom'
 import Logo from '@/components/Logo'
 import { useProjects } from './ProjectsContext'
+import SettingsDialog from './SettingsDialog'
 
 export default function ProjectSidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
   const { projects, creating, createBlank } = useProjects()
@@ -44,7 +45,10 @@ export default function ProjectSidebar({ collapsed, onToggle }: { collapsed: boo
           ))}
         </div>
       )}
-      <div className={`mt-auto border-t border-border py-4 text-[11px] text-dim ${collapsed ? 'text-center' : 'px-5'}`}>{collapsed ? 'v0.5' : '本地工作区 · v0.5'}</div>
+      <div className={`mt-auto border-t border-border py-3 ${collapsed ? 'px-2 text-center' : 'px-3'}`}>
+        <SettingsDialog collapsed={collapsed} />
+        <p className={`mt-2 text-[11px] text-dim ${collapsed ? 'text-center' : 'px-3'}`}>{collapsed ? 'v0.6' : '本地工作区 · v0.6'}</p>
+      </div>
     </aside>
   )
 }

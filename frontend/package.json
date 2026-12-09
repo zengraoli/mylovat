@@ -1,14 +1,14 @@
 {
   "name": "mylovart-frontend",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:e2e": "node e2e/v04.mjs && node e2e/v05.mjs"
+    "test:e2e": "node e2e/v04.mjs && node e2e/v05.mjs && node e2e/v06.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.15",
