@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronRight, Globe, Loader2, Pencil, RefreshCw, Sparkles } from 'lucide-react'
+import { ChevronDown, ChevronRight, Globe, Loader2, MessageSquareText, Pencil, RefreshCw, Sparkles } from 'lucide-react'
 import { api } from '@/api'
 import { defaultImageSettings, useStore } from '@/store'
 import type { Message } from '@/types'
@@ -250,6 +250,12 @@ function MessageRow({ msg, projectId }: { msg: Message; projectId: string }) {
     return (
       <div className="flex justify-end">
         <div className="max-w-[90%] rounded-lg rounded-br-sm bg-[#2B3826] px-3 py-2 text-sm">
+          {msg.content.annotation && (
+            <div className="mb-1.5 flex items-center gap-1.5 rounded bg-black/15 p-1 text-xs">
+              <img src={`/api/assets/${msg.content.annotation.source_asset_id}/file`} alt="标注原图" className="size-9 rounded object-cover" />
+              <MessageSquareText className="size-3.5 text-primary" />图片标注·{msg.content.annotation.comment_count} 条说明
+            </div>
+          )}
           {(msg.content.refs || []).length > 0 && (
             <div className="mb-1.5 flex flex-wrap gap-1">
               {(msg.content.refs || []).map((id) => {

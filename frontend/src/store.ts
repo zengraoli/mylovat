@@ -4,7 +4,7 @@ import { HistoryStack } from './history'
 import { expandSelectionForGroups } from './lib/canvasSelection'
 import { EMPTY_IMAGE_SETTINGS, profileFor, settingsForModel, validateImageSize } from './lib/imageSettings'
 import { mergeRefIds } from './lib/refs'
-import type { CanvasItem, CanvasPage, CanvasView, ComposerDraft, GenerateSettings, GenerationJob, GenerationMode, ImageCapabilities, ImageSettings, Message, Project, ProjectReference, Toast } from './types'
+import type { CanvasItem, CanvasPage, CanvasView, ComposerDraft, GenerateSettings, GenerationJob, GenerationMode, ImageCapabilities, ImageSettings, Message, PendingAnnotation, Project, ProjectReference, Toast } from './types'
 
 export interface Draft extends GenerateSettings {
   x: number
@@ -39,6 +39,8 @@ interface AppState {
   capabilitiesError: string | null
   imageSizeError: string | null
   composerDrafts: Record<string, ComposerDraft>
+  annotationDraft: PendingAnnotation | null
+  setAnnotationDraft: (draft: PendingAnnotation | null) => void
   load: (pid: string) => Promise<void>
   updateImageSettings: (patch: Partial<ImageSettings>) => Promise<ImageSettings | null>
   setImageSizeError: (message: string | null) => void
@@ -134,6 +136,8 @@ export const useStore = create<AppState>((set, get) => ({
   capabilitiesError: null,
   imageSizeError: null,
   composerDrafts: {},
+  annotationDraft: null,
+  setAnnotationDraft: (annotationDraft) => set({ annotationDraft }),
 
   load: async (pid) => {
     const state = await api.getState(pid)
@@ -160,6 +164,7 @@ export const useStore = create<AppState>((set, get) => ({
       completedPageIds: [],
       chatRefIds: [],
       draft: null,
+      annotationDraft: null,
       histories: {},
       capabilities,
       capabilitiesError,

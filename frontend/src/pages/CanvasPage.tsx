@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useLocation, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, ChevronRight, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import { api } from '@/api'
 import { useStore } from '@/store'
@@ -16,6 +16,7 @@ import { pasteSource } from '@/lib/canvasPaste'
 export default function CanvasPage() {
   const { id } = useParams<{ id: string }>()
   const location = useLocation()
+  const navigate = useNavigate()
   const load = useStore((s) => s.load)
   const connect = useStore((s) => s.connect)
   const disconnect = useStore((s) => s.disconnect)
@@ -46,9 +47,15 @@ export default function CanvasPage() {
         if (cancelled) return
         connect(id)
         const initialPrompt = (location.state as any)?.initialPrompt
+        const initialRefIds = ((location.state as any)?.initialRefIds || []) as string[]
         if (initialPrompt && !initialSent.current) {
           initialSent.current = true
-          api.sendMessage(id, initialPrompt, [], useStore.getState().activePageId || undefined).catch((error) => toast(error.message))
+          navigate(location.pathname, { replace: true, state: null })
+          api.sendMessage(id, initialPrompt, initialRefIds, useStore.getState().activePageId || undefined).catch((error) => {
+            useStore.getState().setComposerText(initialPrompt)
+            useStore.getState().setChatRefs(initialRefIds)
+            toast(`首句需求发送失败，已保留草稿：${error.message}`)
+          })
         }
       })
       .catch((error) => toast(error.message))
@@ -74,7 +81,7 @@ export default function CanvasPage() {
 
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
-      if (isEditableTarget(event.target)) return
+      if (isEditableTarget(event.target) || document.querySelector('[data-editing="true"]')) return
       const files = Array.from(event.clipboardData?.files || []).filter((file) => file.type.startsWith('image/'))
       const text = event.clipboardData?.getData('text')?.trim() || ''
       const source = pasteSource({ hasImageFiles: files.length > 0, hasInternalSnapshot: Boolean(id && getCanvasClipboard(id)), text })

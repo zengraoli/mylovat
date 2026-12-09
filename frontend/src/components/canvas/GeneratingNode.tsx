@@ -10,6 +10,8 @@ const TOOL_LABELS: Record<string, string> = {
   expand: '正在扩图',
   remove_bg: '去背景中',
   erase: '正在智能消除',
+  region_edit: '正在选区修改',
+  markup_edit: '正在按编号标注修改',
   enhance_model: '正在生成模型高清新图',
 }
 

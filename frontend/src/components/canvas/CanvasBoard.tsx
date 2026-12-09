@@ -14,6 +14,7 @@ import { ungroupSelectedItems } from '@/lib/ungroup'
 import { useImage } from './useImage'
 import GeneratingNode from './GeneratingNode'
 import EraseEditor from './EraseEditor'
+import AnnotateEditor from './AnnotateEditor'
 import GeneratePanel from './GeneratePanel'
 import SelectionTools, { type EditMode } from './SelectionTools'
 import MultiSelectionTools from './MultiSelectionTools'
@@ -254,6 +255,16 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     }
   }, [items, size])
 
+  useEffect(() => {
+    for (const item of items) {
+      if (item.status !== 'ready' || !seenGenerating.current.has(item.id)) continue
+      seenGenerating.current.delete(item.id)
+      if (item.payload?.tool === 'region_edit' || item.payload?.tool === 'markup_edit') {
+        record(item.payload.tool === 'region_edit' ? '选区修改' : '圈选修改', [{ id: item.id, before: null, after: item }])
+      }
+    }
+  }, [items, record])
+
   const selected = itemsInSelectionOrder(items, selectedIds)
   const single = selected.length === 1 ? selected[0] : null
   const infoItem = items.find((i) => i.id === infoId) || null
@@ -285,8 +296,9 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
   }
 
   const w2s = (x: number, y: number) => ({ x: x * view.scale + view.x, y: y * view.scale + view.y })
-  const toolbarFontSize = Math.min(16, Math.max(13, Math.round(14 * Math.sqrt(view.scale))))
-  const infoFontSize = Math.min(15, Math.max(12, Math.round(13 * Math.sqrt(view.scale))))
+  const uiFontScale = document.documentElement.dataset.uiFont === 'small' ? 0.875 : document.documentElement.dataset.uiFont === 'large' ? 1.125 : 1
+  const toolbarFontSize = Math.min(18, Math.max(12, Math.round(14 * Math.sqrt(view.scale) * uiFontScale)))
+  const infoFontSize = Math.min(17, Math.max(11, Math.round(13 * Math.sqrt(view.scale) * uiFontScale)))
 
   const onWheel = (e: Konva.KonvaEventObject<WheelEvent>) => {
     e.evt.preventDefault()
@@ -862,6 +874,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
     else if (action === 'paste' && contextMenu) void pasteInternal(contextMenu.world)
     else if (action === 'duplicate') void duplicateSelected()
     else if (action === 'send') void sendSelectedToConversation()
+    else if (action === 'annotate') changeMode('annotate')
     else if (action === 'group') void createSelectedGroup()
     else if (action === 'ungroup') void ungroupSelected()
     else if (action === 'merge') void mergeSelected()
@@ -921,6 +934,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
       data-hidden-count={items.filter((item) => item.hidden).length}
       data-locked-count={items.filter((item) => item.locked).length}
       data-busy={busy ? 'true' : 'false'}
+      data-editing={mode ? 'true' : 'false'}
       tabIndex={0}
       onKeyDown={onKeyDown}
       onMouseEnter={() => focusCanvas(true)}
@@ -938,7 +952,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
         y={view.y}
         scaleX={view.scale}
         scaleY={view.scale}
-        draggable={tool === 'pan' && !isMiddlePanning}
+        draggable={tool === 'pan' && !isMiddlePanning && !mode}
         onDragStart={closeContextMenu}
         onDragEnd={(e) => {
           if (!isMiddlePanning && e.target === e.target.getStage()) setView((v) => ({ ...v, x: e.target.x(), y: e.target.y() }))
@@ -1089,6 +1103,26 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
         />
       )}
 
+      {mode === 'annotate' && single && singleScreen && (
+        <AnnotateEditor
+          item={single}
+          left={singleScreen.x}
+          top={singleScreen.y}
+          displayWidth={single.width * view.scale}
+          displayHeight={single.height * view.scale}
+          containerWidth={size.w}
+          onClose={() => changeMode(null)}
+          onToast={toast}
+          onSendToConversation={(annotationDraft) => {
+            useStore.getState().setAnnotationDraft(annotationDraft)
+            useStore.getState().setGenerationMode('agent')
+            toast('图片标注已加入下一条对话，尚未发送', 'success')
+            changeMode(null)
+            setTimeout(() => document.getElementById('composer-input')?.focus(), 0)
+          }}
+        />
+      )}
+
       {items.length === 0 && !draft && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 text-muted-foreground">
           <Sparkles className="size-8 text-primary" />
@@ -1118,7 +1152,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
         </CenteredFloatingPanel>
       )}
 
-      {single && !single.hidden && singleScreen && !infoItem && mode !== 'erase' && (
+      {single && !single.hidden && singleScreen && !infoItem && mode !== 'erase' && mode !== 'annotate' && (
         <CenteredFloatingPanel
           anchorX={singleScreen.x + single.width * view.scale / 2}
           top={Math.max(8, singleScreen.y - 44 - (mode ? 8 : 0))}
@@ -1149,7 +1183,7 @@ export default function CanvasBoard({ projectId, pageId, onUploadFiles }: Props)
         </CenteredFloatingPanel>
       )}
 
-      {single && singleScreen && mode !== 'erase' && (
+      {single && singleScreen && mode !== 'erase' && mode !== 'annotate' && (
         <button
           className="absolute z-10 cursor-pointer rounded border border-border bg-popover px-2 py-1 text-muted-foreground shadow"
           style={{ left: singleScreen.x, top: singleScreen.y + single.height * view.scale + 8, fontSize: infoFontSize }}

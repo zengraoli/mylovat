@@ -6,9 +6,10 @@ interface Props {
   top: number
   containerWidth: number
   children: ReactNode
+  className?: string
 }
 
-export default function CenteredFloatingPanel({ anchorX, top, containerWidth, children }: Props) {
+export default function CenteredFloatingPanel({ anchorX, top, containerWidth, children, className = 'absolute z-20 w-max' }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
 
@@ -25,7 +26,7 @@ export default function CenteredFloatingPanel({ anchorX, top, containerWidth, ch
   return (
     <div
       ref={ref}
-      className="absolute z-20 w-max"
+      className={className}
       style={{
         left: width ? centeredFloatingLeft(anchorX, width, containerWidth) : anchorX,
         top,

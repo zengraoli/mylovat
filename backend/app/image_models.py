@@ -23,6 +23,7 @@ _IMAGE_26 = {
     "supports_generate": True,
     "supports_edit": True,
     "supports_transparent": True,
+    "supports_markup": True,
 }
 _IMAGE_25 = {
     **_IMAGE_26,
@@ -62,6 +63,7 @@ IMAGE_MODELS = {
         "status": "deprecated",
         "qualities": ["auto", "low", "medium", "high"],
         "transparent_preview": True,
+        "supports_markup": False,
     },
 }
 
@@ -96,6 +98,8 @@ DEFAULT_COMPLEXITY_BY_OPERATION = {
     "expand": "low",
     "remove_bg": "low",
     "erase": "low",
+    "region_edit": "low",
+    "markup_edit": "low",
     "enhance_model": "low",
 }
 

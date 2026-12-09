@@ -25,6 +25,9 @@ interface Props {
   containerWidth: number
   onClose: () => void
   onToast: (text: string) => void
+  variant?: 'erase' | 'region'
+  activeTab?: 'region' | 'markup'
+  onTabChange?: (tab: 'region' | 'markup') => void
 }
 
 function drawStroke(context: CanvasRenderingContext2D, stroke: EraseStroke) {
@@ -39,7 +42,7 @@ function drawStroke(context: CanvasRenderingContext2D, stroke: EraseStroke) {
   context.stroke()
 }
 
-export default function EraseEditor({ item, left, top, displayWidth, displayHeight, containerWidth, onClose, onToast }: Props) {
+export default function EraseEditor({ item, left, top, displayWidth, displayHeight, containerWidth, onClose, onToast, variant = 'erase', activeTab, onTabChange }: Props) {
   const asset = item.asset!
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const maskRef = useRef<HTMLCanvasElement | null>(null)
@@ -50,11 +53,13 @@ export default function EraseEditor({ item, left, top, displayWidth, displayHeig
   const [current, setCurrent] = useState<EraseStroke | null>(null)
   const [brush, setBrush] = useState(Math.max(4, Math.round(Math.min(asset.width, asset.height) / 20)))
   const [quality, setQuality] = useState<ImageQuality>('low')
+  const [instruction, setInstruction] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const capabilities = useStore((s) => s.capabilities)
   const project = useStore((s) => s.project)
   const settings = project?.image_settings
   const qualities = capabilities?.models[settings?.model || '']?.qualities || []
+  const markupSupported = Boolean(capabilities?.models[settings?.model || '']?.supports_markup)
 
   if (!maskRef.current) {
     maskRef.current = document.createElement('canvas')
@@ -122,17 +127,21 @@ export default function EraseEditor({ item, left, top, displayWidth, displayHeig
   }
 
   const submit = async () => {
-    if (submitLock.current || !strokes.length || !maskRef.current) return
+    if (submitLock.current || !strokes.length || !maskRef.current || (variant === 'region' && !instruction.trim())) return
     submitLock.current = true
     setSubmitting(true)
     try {
       const blob = await new Promise<Blob>((resolve, reject) => {
         maskRef.current!.toBlob((value) => value ? resolve(value) : reject(new Error('无法生成消除蒙版')), 'image/png')
       })
-      await api.eraseItem(item.id, blob, quality, { model: settings?.model })
+      if (variant === 'region') {
+        await api.regionEditItem(item.id, blob, instruction.trim(), quality, { model: settings?.model, complexity: settings?.complexity })
+      } else {
+        await api.eraseItem(item.id, blob, quality, { model: settings?.model })
+      }
       onClose()
     } catch (error: any) {
-      onToast(error?.message || '消除请求失败，请重试')
+      onToast(error?.message || (variant === 'region' ? '选区修改请求失败，请重试' : '消除请求失败，请重试'))
       submitLock.current = false
       setSubmitting(false)
     }
@@ -145,7 +154,7 @@ export default function EraseEditor({ item, left, top, displayWidth, displayHeig
         ref={canvasRef}
         width={asset.width}
         height={asset.height}
-        aria-label="涂抹要消除的区域"
+        aria-label={variant === 'region' ? '涂抹要修改的区域' : '涂抹要消除的区域'}
         className="absolute z-30 cursor-crosshair rounded-sm"
         style={{ left, top, width: displayWidth, height: displayHeight }}
         onPointerDown={begin}
@@ -153,8 +162,12 @@ export default function EraseEditor({ item, left, top, displayWidth, displayHeig
         onPointerUp={finish}
         onPointerCancel={finish}
       />
-      <CenteredFloatingPanel anchorX={left + displayWidth / 2} top={Math.max(8, top - 58)} containerWidth={containerWidth}>
-        <div className="flex w-max items-center gap-2 rounded-lg border border-border bg-popover p-2 text-sm shadow-xl">
+      <CenteredFloatingPanel anchorX={left + displayWidth / 2} top={Math.max(8, top - (variant === 'region' ? 150 : 58))} containerWidth={containerWidth}>
+        <div className={`${variant === 'region' ? 'w-[520px] max-w-[calc(100vw-1rem)] flex-wrap' : 'w-max'} flex items-center gap-2 rounded-lg border border-border bg-popover p-2 text-sm shadow-xl`} onKeyDown={(event) => event.stopPropagation()}>
+          {onTabChange && <div className="flex rounded-md bg-panel p-0.5">
+            <button className={`cursor-pointer rounded px-2 py-1 ${activeTab === 'region' ? 'bg-accent text-primary' : 'text-muted-foreground'}`} onClick={() => onTabChange('region')}>涂抹选区</button>
+            <button disabled={!markupSupported} title={markupSupported ? '圈选评论' : 'GPT Image 2 不支持圈选评论，请改用涂抹选区或切换 GPT Image 2.5／2.6'} className={`cursor-pointer rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-40 ${activeTab === 'markup' ? 'bg-accent text-primary' : 'text-muted-foreground'}`} onClick={() => onTabChange('markup')}>圈选评论</button>
+          </div>}
           <Eraser className="size-4 text-primary" />
           <label className="flex items-center gap-1.5 whitespace-nowrap text-muted-foreground">
             笔刷
@@ -171,12 +184,20 @@ export default function EraseEditor({ item, left, top, displayWidth, displayHeig
             setStrokes([...strokes, stroke])
           }}><Redo2 className="size-4" /></button>
           <button title="清空" disabled={!strokes.length || controlsDisabled} className="cursor-pointer rounded p-1.5 text-muted-foreground hover:bg-card disabled:opacity-30" onClick={() => { setStrokes([]); setRedoStrokes([]) }}><Trash2 className="size-4" /></button>
-          <select aria-label="消除质量" value={quality} disabled={controlsDisabled} onChange={(event) => setQuality(event.target.value as ImageQuality)} className="rounded border border-border bg-card px-1.5 py-1 text-foreground">
+          <select aria-label={variant === 'region' ? '选区修改质量' : '消除质量'} value={quality} disabled={controlsDisabled} onChange={(event) => setQuality(event.target.value as ImageQuality)} className="rounded border border-border bg-card px-1.5 py-1 text-foreground">
             {qualities.map((value) => <option key={value} value={value}>{capabilities?.quality_labels[value] || value}</option>)}
           </select>
+          {variant === 'region' && <input
+            aria-label="想怎么改"
+            value={instruction}
+            disabled={controlsDisabled}
+            onChange={(event) => setInstruction(event.target.value)}
+            placeholder="想怎么改？例如：把花瓶改成蓝色"
+            className="min-w-0 flex-1 rounded border border-border bg-panel px-2 py-1.5 text-foreground outline-none placeholder:text-dim focus:border-primary"
+          />}
           <Button size="sm" variant="secondary" disabled={controlsDisabled} onClick={onClose}><X />取消</Button>
-          <Button size="sm" disabled={!strokes.length || controlsDisabled} onClick={submit}>
-            {submitting ? <Loader2 className="animate-spin" /> : <Eraser />}消除为新图
+          <Button size="sm" disabled={!strokes.length || (variant === 'region' && !instruction.trim()) || controlsDisabled} onClick={submit}>
+            {submitting ? <Loader2 className="animate-spin" /> : <Eraser />}{variant === 'region' ? '生成新图' : '消除为新图'}
           </Button>
         </div>
       </CenteredFloatingPanel>

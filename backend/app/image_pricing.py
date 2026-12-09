@@ -3,9 +3,25 @@ from fractions import Fraction
 
 from .image_models import get_model, validate_complexity, validate_count, validate_quality, validate_size
 
-PRICING_VERSION = "2026-12-07"
+PRICING_VERSION = "2026-12-08"
 PRICING_SOURCE = "https://developers.openai.com/api/docs/guides/image-generation#calculating-costs"
 OUTPUT_PRICE_PER_MILLION = Decimal("30")
+IMAGE_RATES = {
+    "text_input": Decimal("5"),
+    "cached_text_input": Decimal("1.25"),
+    "image_input": Decimal("8"),
+    "cached_image_input": Decimal("2"),
+    "image_output": Decimal("30"),
+}
+TEXT_MODEL_RATES = {
+    "gpt-6.2-sol": {
+        "input": Decimal("2"),
+        "cached_input": Decimal("0.10"),
+        "output": Decimal("10"),
+        "cache_write": Decimal("2.50"),
+    },
+}
+CREDIT_USD = Decimal("0.001")
 TOKEN_BASE = {
     "gpt-image-2": {"low": 16, "medium": 48, "high": 96},
     "gpt-image-2.5": {"low": 16, "medium": 24, "high": 48, "xhigh": 64, "max": 96},
@@ -109,7 +125,7 @@ def public_usage(usage):
     if not isinstance(usage, dict):
         return None
     result = {}
-    for key in ("input_tokens", "output_tokens", "total_tokens"):
+    for key in ("input_tokens", "output_tokens", "total_tokens", "cache_creation_input_tokens"):
         value = usage.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
             result[key] = value

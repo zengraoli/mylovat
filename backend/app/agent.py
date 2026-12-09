@@ -27,7 +27,8 @@ from .image_models import (
     validate_count,
 )
 from .image_pricing import estimate_image_cost
-from .jobs import create_job, submit_edit, submit_generate
+from .jobs import create_job, create_markup_edit_job, submit_edit, submit_generate
+from .usage import record_event
 from .openai_client import OpenAIClient, OpenAIError
 from .placement import find_positions
 from .sizes import RATIO_SIZES, fit_size
@@ -56,12 +57,15 @@ SYSTEM_PROMPT = """你是一个图像设计 Agent，在一个左边对话、右�
 - 被内容政策拒绝（moderation_blocked）后：说明原因，给一个合规的替代方案并直接出一版。同一个请求不要换着说法反复重试，替代方案再被拒绝就停下。
 - 用了 web_search 或 read_url 就在回复里列出来源链接。
 - 需要看图时用 view_image；需要知道画布上有什么时用 list_canvas。
+- 用户消息带图片标注时，原图、透明标注层和编号说明会一起提供。需要执行这些修改时调用 edit_annotated_image，只能使用当前消息关联的 annotation_id，不得改用普通 edit_image 代替；出图后仍须 view_image 再按真实结果收尾。
 """
 
 
 def available_tools(ask_count, model_id=None):
     generate_image, edit_image = image_tool_schemas(model_id or get_default_model())
-    tools = [SHARE_THINKING, ASK_USER, OFFER_SAMPLE, generate_image, edit_image, WEB_SEARCH, READ_URL, LIST_CANVAS, VIEW_IMAGE]
+    tools = [SHARE_THINKING, ASK_USER, OFFER_SAMPLE, generate_image, edit_image, EDIT_ANNOTATED_IMAGE, WEB_SEARCH, READ_URL, LIST_CANVAS, VIEW_IMAGE]
+    if not get_model(model_id or get_default_model())["supports_markup"]:
+        tools = [tool for tool in tools if tool["name"] != "edit_annotated_image"]
     if ask_count >= MAX_ASK_ROUNDS:
         tools = [t for t in tools if t["name"] != "ask_user"]
     return tools
@@ -81,13 +85,13 @@ def stop_agent(pid):
     return False
 
 
-def start_agent(pid, page_id=None, image_settings=None):
+def start_agent(pid, page_id=None, image_settings=None, message_id=None):
     with _runs_lock:
         if pid in _runs:
             return False
         project = store.get_project(pid)
         settings = image_settings or db.loads(project["image_settings"], None) or default_image_settings()
-        run = {"stop": threading.Event(), "page_id": page_id or project["active_page_id"], "image_settings": settings}
+        run = {"stop": threading.Event(), "page_id": page_id or project["active_page_id"], "image_settings": settings, "message_id": message_id}
         t = threading.Thread(target=_run_guard, args=(pid, run), daemon=True, name=f"agent-{pid[:8]}")
         run["thread"] = t
         _runs[pid] = run
@@ -97,7 +101,7 @@ def start_agent(pid, page_id=None, image_settings=None):
 
 def _run_guard(pid, run):
     try:
-        _run(pid, run["stop"], run.get("page_id"), run.get("image_settings"))
+        _run(pid, run["stop"], run.get("page_id"), run.get("image_settings"), run.get("message_id"))
     except OpenAIError as exc:
         logging.getLogger(__name__).warning("Agent 调用失败，project_id=%s，错误类型=%s", pid, type(exc).__name__)
         store.add_message(pid, "assistant", "error", {"text": exc.user_message})
@@ -129,37 +133,56 @@ def append_history(pid, items):
         )
 
 
-def record_user_message(pid, text, ref_asset_ids=None, image_settings=None):
+def record_user_message(pid, text, ref_asset_ids=None, image_settings=None, annotation_id=None, page_id=None):
     """保存用户消息（展示 + Agent 历史），引用图与用途说明按相同顺序发给模型。"""
     valid_refs = []
     for aid in ref_asset_ids or []:
         asset = store.get_asset(aid)
         if asset and asset["project_id"] == pid and aid not in valid_refs:
             valid_refs.append(aid)
+    annotation = store.get_annotation(annotation_id) if annotation_id else None
+    if annotation_id and (not annotation or annotation["project_id"] != pid or (page_id and annotation["page_id"] != page_id)):
+        raise ValueError("图片标注不存在或不属于当前页面")
     content_data = {"text": text, "refs": valid_refs}
     if image_settings:
         content_data["image_settings"] = image_settings
-    store.add_message(pid, "user", "text", content_data)
+    if annotation:
+        content_data["annotation_id"] = annotation["id"]
+        content_data["annotation"] = store.annotation_to_dict(annotation)
+    message = store.add_message(pid, "user", "text", content_data)
     notes = store.reference_notes(pid, valid_refs)
     ref_note = "".join(
         f"\n（用户引用图片 {index}，asset_id={aid}，用途说明={notes.get(aid) or '未填写'}）"
         for index, aid in enumerate(valid_refs, 1)
     )
+    if annotation:
+        numbered = "\n".join(f"{comment['number']}. {comment['instruction']}" for comment in annotation["comments"])
+        ref_note += f"\n（用户附加图片标注 annotation_id={annotation['id']}。修改说明：\n{numbered}\n需要执行时调用 edit_annotated_image。）"
     content = [{"type": "input_text", "text": text + ref_note}]
     for aid in valid_refs:
         asset = store.get_asset(aid)
         b64 = base64.b64encode(agent_jpeg(store.asset_path(asset))).decode()
         content.append({"type": "input_image", "image_url": f"data:image/jpeg;base64,{b64}"})
+    if annotation:
+        source = store.get_item(annotation["source_item_id"])
+        asset = store.get_asset(source["asset_id"])
+        if asset["id"] not in valid_refs:
+            b64 = base64.b64encode(agent_jpeg(store.asset_path(asset))).decode()
+            content.append({"type": "input_image", "image_url": f"data:image/jpeg;base64,{b64}"})
+        markup_b64 = base64.b64encode(store.annotation_path(annotation).read_bytes()).decode()
+        content.append({"type": "input_image", "image_url": f"data:image/png;base64,{markup_b64}"})
     append_history(pid, [{"role": "user", "content": content}])
+    return message
 
 
 # ---------- 主循环 ----------
 
-def _run(pid, stop, page_id=None, image_settings=None):
+def _run(pid, stop, page_id=None, image_settings=None, message_id=None):
     bus.publish(pid, "agent.status", {"running": True})
     project = store.get_project(pid)
+    latest = db.query_one("SELECT * FROM messages WHERE project_id=? AND role='user' ORDER BY seq DESC LIMIT 1", (pid,))
+    message_id = message_id or (latest["id"] if latest else None)
     if image_settings is None:
-        latest = db.query_one("SELECT content FROM messages WHERE project_id=? AND role='user' ORDER BY seq DESC LIMIT 1", (pid,))
         image_settings = (db.loads(latest["content"], {}).get("image_settings") if latest else None)
     image_settings = image_settings or db.loads(project["image_settings"], None) or default_image_settings()
     page_id = page_id or project["active_page_id"]
@@ -174,7 +197,7 @@ def _run(pid, stop, page_id=None, image_settings=None):
         ask_count = store.get_project(pid)["ask_count"]
         thinking = store.add_message(pid, "assistant", "process", {"pkind": "thinking", "status": "running", "text": "思考中…"})
         try:
-            output_items, streamed_text = _call_model(pid, client, thinking, stop, image_settings["model"])
+            output_items, streamed_text = _call_model(pid, client, thinking, stop, image_settings["model"], page_id, message_id)
         except Exception:
             store.update_message(thinking["id"], {"pkind": "thinking", "status": "done", "text": "思考完成"})
             raise
@@ -205,18 +228,20 @@ def _run(pid, stop, page_id=None, image_settings=None):
                     "output": json.dumps({"status": "shown"}, ensure_ascii=False),
                 }])
                 continue
-            if name in ("generate_image", "edit_image"):
-                task = (
-                    _tool_generate(pid, args, stop, page_id, image_settings)
-                    if name == "generate_image" else _tool_edit(pid, args, stop, page_id, image_settings)
-                )
+            if name in ("generate_image", "edit_image", "edit_annotated_image"):
+                if name == "generate_image":
+                    task = _tool_generate(pid, args, stop, page_id, image_settings)
+                elif name == "edit_image":
+                    task = _tool_edit(pid, args, stop, page_id, image_settings)
+                else:
+                    task = _tool_annotated_edit(pid, args, stop, page_id, image_settings, message_id)
                 if "job_id" in task:
                     pending.append((call, task))
                 else:
                     failed_task = failed_task or task.get("status") == "failed"
                     append_history(pid, [{"type": "function_call_output", "call_id": call["call_id"], "output": json.dumps(task, ensure_ascii=False)}])
                 continue
-            output, end = _dispatch(pid, client, ds, call, name, args, stop, page_id)
+            output, end = _dispatch(pid, client, ds, call, name, args, stop, page_id, image_settings, message_id)
             append_history(pid, [{"type": "function_call_output", "call_id": call["call_id"], "output": output}])
             end_after = end_after or end
         if pending:
@@ -235,7 +260,7 @@ def _run(pid, stop, page_id=None, image_settings=None):
     store.add_message(pid, "assistant", "text", {"text": "这一轮步骤较多，先到这里。需要继续的话直接说。"})
 
 
-def _call_model(pid, client, thinking, stop, model_id=None):
+def _call_model(pid, client, thinking, stop, model_id=None, page_id=None, message_id=None):
     """流式调用文本模型；仅在工具调用执行前重试网络中断。"""
     input_items = [{"role": "developer", "content": SYSTEM_PROMPT}] + history(pid)
     ask_count = store.get_project(pid)["ask_count"]
@@ -279,10 +304,20 @@ def _call_model(pid, client, thinking, stop, model_id=None):
                     elif etype in ("response.completed", "response.incomplete", "response.failed"):
                         response = event.get("response", {})
                         output_items = response.get("output", [])
+                        record_event(
+                            pid, page_id=page_id, message_id=message_id, operation="agent_text",
+                            model=getattr(client, "text_model", None), provider_request_id=response.get("id"),
+                            status={"response.completed": "succeeded", "response.incomplete": "incomplete", "response.failed": "failed"}[etype],
+                            usage=response.get("usage"), kind="agent_text",
+                        )
             if not first_event:
                 store.update_message(thinking["id"], {"pkind": "thinking", "status": "done", "text": "思考完成"})
             return output_items, "".join(text_parts)
         except (httpx.HTTPError, OpenAIError) as exc:
+            record_event(
+                pid, page_id=page_id, message_id=message_id, operation="agent_text",
+                model=getattr(client, "text_model", None), status="failed", kind="agent_text",
+            )
             retryable = isinstance(exc, httpx.HTTPError) or exc.kind in ("connect", "timeout")
             if not retryable:
                 raise
@@ -309,7 +344,7 @@ def _call_model(pid, client, thinking, stop, model_id=None):
     raise OpenAIError("连接 OpenAI 中断，请点击重试", kind="connect")
 
 
-def _dispatch(pid, client, ds, call, name, args, stop, page_id=None, image_settings=None):
+def _dispatch(pid, client, ds, call, name, args, stop, page_id=None, image_settings=None, message_id=None):
     """执行一个工具调用，返回 (output, end_loop)。"""
     if name == "ask_user":
         questions = args.get("questions", [])[:3]
@@ -331,11 +366,15 @@ def _dispatch(pid, client, ds, call, name, args, stop, page_id=None, image_setti
         result = _tool_edit(pid, args, stop, page_id, image_settings)
         return json.dumps(result, ensure_ascii=False), False
 
+    if name == "edit_annotated_image":
+        result = _tool_annotated_edit(pid, args, stop, page_id, image_settings, message_id)
+        return json.dumps(result, ensure_ascii=False), False
+
     if name == "web_search":
-        return _tool_search(pid, ds, args), False
+        return _tool_search(pid, ds, args, page_id, message_id), False
 
     if name == "read_url":
-        return _tool_read_url(ds, args), False
+        return _tool_read_url(pid, ds, args, page_id, message_id), False
 
     if name == "list_canvas":
         items = store.list_items(pid, page_id)
@@ -525,13 +564,38 @@ def _tool_edit(pid, args, stop, page_id=None, image_settings=None):
     return _generation_result(pid, proc["id"], job_id, [item["id"]], refs)
 
 
-def _tool_search(pid, ds, args):
+def _tool_annotated_edit(pid, args, stop, page_id=None, image_settings=None, message_id=None):
+    annotation_id = args.get("annotation_id", "")
+    message = store.get_message(message_id) if message_id else None
+    if not message:
+        message = db.query_one("SELECT * FROM messages WHERE project_id=? AND role='user' ORDER BY seq DESC LIMIT 1", (pid,))
+        if message:
+            message["content"] = db.loads(message["content"], {})
+    if not message or message["project_id"] != pid or message["content"].get("annotation_id") != annotation_id:
+        return {"status": "failed", "error": "只能使用当前用户消息关联的图片标注"}
+    annotation = store.get_annotation(annotation_id)
+    if not annotation or annotation["project_id"] != pid or annotation["page_id"] != page_id:
+        return {"status": "failed", "error": "图片标注不属于当前项目页面"}
+    proc = store.add_message(pid, "assistant", "process", {"pkind": "generate", "status": "running", "text": "正在按编号标注修改图片", "item_ids": []})
+    try:
+        item, job_id = create_markup_edit_job(annotation, image_settings or default_image_settings(), origin="agent")
+    except ValueError as exc:
+        store.update_message(proc["id"], {"pkind": "generate", "status": "failed", "text": "标注修改失败", "item_ids": []})
+        return {"status": "failed", "error": str(exc)}
+    store.update_message(proc["id"], {"pkind": "generate", "status": "running", "text": "正在按编号标注修改图片", "item_ids": [item["id"]]})
+    _wait_jobs(pid, [job_id], stop)
+    return _generation_result(pid, proc["id"], job_id, [item["id"]], [])
+
+
+def _tool_search(pid, ds, args, page_id=None, message_id=None):
     proc = store.add_message(pid, "assistant", "process", {"pkind": "search", "status": "running", "text": "正在联网搜索", "sources": []})
     try:
         resp = ds.search(args.get("query", ""), count=8)
     except DeepSeekError as exc:
+        record_event(pid, page_id=page_id, message_id=message_id, provider="deepseek", operation="web_search", status="failed", kind="deepseek_tool")
         store.update_message(proc["id"], {"pkind": "search", "status": "failed", "text": "搜索失败", "sources": []})
         return json.dumps({"error": str(exc)}, ensure_ascii=False)
+    record_event(pid, page_id=page_id, message_id=message_id, provider="deepseek", operation="web_search", usage=resp.get("usage"), kind="deepseek_tool")
     results = resp.get("results", [])
     sources = [{"title": r.get("title", ""), "url": r.get("url", ""), "site": r.get("site_name", "")} for r in results]
     store.update_message(proc["id"], {"pkind": "search", "status": "done", "text": f"{len(sources)} 个网页", "sources": sources})
@@ -539,11 +603,13 @@ def _tool_search(pid, ds, args):
     return json.dumps({"results": slim}, ensure_ascii=False)[:12000]
 
 
-def _tool_read_url(ds, args):
+def _tool_read_url(pid, ds, args, page_id=None, message_id=None):
     try:
         resp = ds.fetch(args.get("url", ""))
     except DeepSeekError as exc:
+        record_event(pid, page_id=page_id, message_id=message_id, provider="deepseek", operation="read_url", status="failed", kind="deepseek_tool")
         return json.dumps({"error": str(exc)}, ensure_ascii=False)
+    record_event(pid, page_id=page_id, message_id=message_id, provider="deepseek", operation="read_url", usage=resp.get("usage"), kind="deepseek_tool")
     content = (resp.get("content") or "")[:6000]
     return json.dumps({"title": resp.get("title", ""), "content": content}, ensure_ascii=False)
 
@@ -551,7 +617,7 @@ def _tool_read_url(ds, args):
 # ---------- 项目命名 ----------
 
 def _name_project(pid):
-    rows = db.query("SELECT content FROM messages WHERE project_id=? AND role='user' ORDER BY seq LIMIT 1", (pid,))
+    rows = db.query("SELECT * FROM messages WHERE project_id=? AND role='user' ORDER BY seq LIMIT 1", (pid,))
     if not rows:
         return
     first = db.loads(rows[0]["content"], {}).get("text", "")
@@ -562,6 +628,11 @@ def _name_project(pid):
             "role": "user",
             "content": f"给这个设计需求起一个项目名，不超过 12 个字，只回复名字本身，不要标点：{first[:200]}",
         }])
+        project = store.get_project(pid)
+        record_event(
+            pid, page_id=project["active_page_id"], message_id=rows[0]["id"], operation="agent_name",
+            model=getattr(client, "text_model", None), provider_request_id=resp.get("id"), usage=resp.get("usage"), kind="agent_text",
+        )
         text = _extract_text(resp).strip().strip("。！？\"' ")
         if text:
             name = text[:12]
@@ -663,6 +734,11 @@ def image_tool_schemas(model_id):
             edit_properties, edit_required,
         ),
     )
+EDIT_ANNOTATED_IMAGE = _fn(
+    "edit_annotated_image", "按当前用户消息中的透明编号标注修改原图，结果为新图。模型和参数沿用本轮消息快照。",
+    {"annotation_id": {"type": "string", "description": "当前用户消息关联的 annotation_id"}},
+    ["annotation_id"],
+)
 WEB_SEARCH = _fn(
     "web_search", "联网搜索文字资料。",
     {"query": {"type": "string"}},

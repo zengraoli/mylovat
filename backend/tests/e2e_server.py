@@ -2,6 +2,7 @@ import argparse
 import base64
 import io
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -39,10 +40,20 @@ class FakeImageClient:
             "usage": {"input_tokens": 3, "output_tokens": 20 * n, "total_tokens": 3 + 20 * n},
         }
 
-    def edit_images(self, prompt, paths, size, quality, n=1, background="opaque", output_format=None, mask_path=None, complexity=None):
+    def edit_images(self, prompt, paths, size, quality, n=1, background="opaque", output_format=None, mask_path=None, complexity=None, markup_path=None):
+        tool = "other"
+        if "Upscale this image" in prompt:
+            tool = "enhance_model"
+        elif "Edit only the content inside" in prompt:
+            tool = "region_edit"
+        elif "Apply the numbered edits" in prompt:
+            tool = "markup_edit"
+        elif "Remove only the content inside" in prompt:
+            tool = "erase"
         STATE["calls"].append({
-            "kind": "edit", "tool": "enhance_model" if "Upscale this image" in prompt else "other",
-            "model": self.image_model, "size": size, "quality": quality, "complexity": complexity, "n": n,
+            "kind": "edit", "tool": tool, "model": self.image_model, "size": size, "quality": quality,
+            "complexity": complexity, "n": n, "has_mask": bool(mask_path), "has_markup": bool(markup_path),
+            "source_count": len(paths), "comments": [line for line in prompt.splitlines() if re.match(r"^\d+\. ", line)],
         })
         if STATE["fail_next"]:
             STATE["fail_next"] = False
@@ -54,23 +65,52 @@ class FakeImageClient:
 
 
 class FakeTextClient:
+    text_model = "gpt-6.2-sol"
+
     def __init__(self, *args, **kwargs):
         pass
 
     def responses_stream(self, input_items, tools=None):
         STATE["text_calls"] += 1
-        generate = next(tool for tool in tools if tool["name"] == "generate_image")
-        arguments = {
-            "prompt": "Agent 假出图", "ratio": "1:1", "size": "1024x1024", "quality": "low",
-            "n": 1, "reference_asset_ids": [], "name": "Agent 假图",
+        serialized = json.dumps(input_items, ensure_ascii=False)
+        annotation_match = re.search(r"annotation_id=([0-9a-f]+)", serialized)
+        annotation_finished = any(
+            entry.get("type") == "function_call_output" and entry.get("call_id") == "e2e-annotate"
+            and json.loads(entry.get("output") or "{}").get("status") == "success"
+            for entry in input_items if isinstance(entry, dict)
+        )
+        annotation_viewed = any(entry.get("type") == "function_call" and entry.get("call_id") == "e2e-view-annotation" for entry in input_items if isinstance(entry, dict))
+        output = []
+        if annotation_match and not annotation_finished:
+            output = [{
+                "type": "function_call", "call_id": "e2e-annotate", "name": "edit_annotated_image",
+                "arguments": json.dumps({"annotation_id": annotation_match.group(1)}),
+            }]
+        elif annotation_finished and not annotation_viewed:
+            completed = json.loads(serialized)
+            item_id = None
+            for entry in reversed(completed):
+                if entry.get("type") == "function_call_output" and entry.get("call_id") == "e2e-annotate":
+                    item_id = json.loads(entry["output"])["images"][0]["item_id"]
+                    break
+            output = [{"type": "function_call", "call_id": "e2e-view-annotation", "name": "view_image", "arguments": json.dumps({"item_id": item_id})}]
+        elif not annotation_match and not any(entry.get("type") == "function_call" and entry.get("name") == "generate_image" for entry in input_items if isinstance(entry, dict)):
+            generate = next(tool for tool in tools if tool["name"] == "generate_image")
+            arguments = {
+                "prompt": "Agent 假出图", "ratio": "1:1", "size": "1024x1024", "quality": "low",
+                "n": 1, "reference_asset_ids": [], "name": "Agent 假图",
+            }
+            if "complexity" in generate["parameters"]["properties"]:
+                arguments["complexity"] = "high"
+            output = [{
+                "type": "function_call", "call_id": "e2e-generate", "name": "generate_image",
+                "arguments": json.dumps(arguments, ensure_ascii=False),
+            }]
+        response = {
+            "id": f"fake-response-{STATE['text_calls']}", "output": output,
+            "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
         }
-        if "complexity" in generate["parameters"]["properties"]:
-            arguments["complexity"] = "high"
-        output = [] if STATE["text_calls"] > 1 else [{
-            "type": "function_call", "call_id": "e2e-generate", "name": "generate_image",
-            "arguments": json.dumps(arguments, ensure_ascii=False),
-        }]
-        events = ["data: " + json.dumps({"type": "response.completed", "response": {"output": output}})]
+        events = ["data: " + json.dumps({"type": "response.completed", "response": response})]
 
         class Response:
             status_code = 200

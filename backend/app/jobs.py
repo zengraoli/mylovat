@@ -5,7 +5,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from . import db, store
 from .events import bus
@@ -19,11 +19,12 @@ from .imaging import (
     save_png,
     to_png_bytes,
 )
-from .image_models import get_default_model, placeholder_dimensions, validate_size
+from .image_models import get_default_model, get_model, normalize_image_settings, placeholder_dimensions, validate_size
 from .image_pricing import estimate_image_cost, public_usage
+from .usage import calculate_cost, record_event
 from .openai_client import ModerationBlocked, OpenAIError
 from .progress import estimate_seconds
-from .sizes import size_for_ratio
+from .sizes import fit_size, size_for_ratio
 
 executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="image-job")
 logger = logging.getLogger(__name__)
@@ -194,6 +195,11 @@ def run_generate(job_id):
         )
         data = resp.get("data", [])
         usage = public_usage(resp.get("usage"))
+        actual_cost = calculate_cost(usage)
+        record_event(
+            pid, page_id=job["page_id"], job_id=job_id, operation="generate", model=client.image_model,
+            provider_request_id=resp.get("id"), usage=usage,
+        )
         for i, iid in enumerate(item_ids):
             if i >= len(data):
                 store.delete_item(iid)
@@ -215,6 +221,7 @@ def run_generate(job_id):
                 params["cost_estimate"] = payload["cost_estimate"]
             if usage:
                 params["usage"] = usage
+            params["actual_cost"] = {**actual_cost, "task_item_count": len(item_ids)}
             asset = save_result_asset(pid, data[i]["b64_json"], "generated", payload["prompt"], params)
             store.update_item(
                 iid, asset_id=asset["id"], width=asset["width"], height=asset["height"],
@@ -267,6 +274,8 @@ def build_edit_request(job, source_asset):
         return f.name
 
     requested_size = payload.get("size") or f"{w}x{h}"
+    if tool in ("region_edit", "markup_edit"):
+        requested_size = f"{w}x{h}"
 
     if tool == "quick":
         prompt = payload["instruction"] + QUICK_EDIT_SUFFIX
@@ -300,15 +309,43 @@ def build_edit_request(job, source_asset):
         path = write_temp(img)
         return [path], ENHANCE_MODEL_PROMPT, requested_size, background, "png", cleanup
 
-    if tool == "erase":
+    if tool in ("erase", "region_edit"):
         mask = open_image(store.masks_dir() / payload["mask_filename"]).convert("RGBA")
         if mask.size != (w, h):
             mask = mask.resize((w, h), Image.Resampling.NEAREST)
         path = write_temp(img)
-        mask_path = write_temp(mask)
+        write_temp(mask)
+        if tool == "erase":
+            prompt = (
+                "Remove only the content inside the transparent mask area and naturally reconstruct that region using its surroundings. "
+                "Do not add new objects, text or borders. Keep every pixel outside the mask unchanged."
+            )
+        else:
+            prompt = (
+                f"Edit only the content inside the transparent mask area according to this instruction: {payload['instruction']}. "
+                "Reconstruct or modify that region naturally to match the surrounding scene. "
+                "When the instruction asks to delete or remove text or an object, completely remove all text, strokes, shadows, "
+                "remnants and fragments inside the transparent mask area, then naturally fill the entire masked area with the surrounding background. "
+                "Do not create replacement text, retype or rearrange text, or move, redraw or otherwise change any other content. "
+                "Do not expand the mask. Keep every pixel outside the mask unchanged. Do not add annotations or borders."
+            )
+        return [path], prompt, requested_size, "opaque", "png", cleanup
+
+    if tool == "markup_edit":
+        annotation = store.get_annotation(payload["annotation_id"])
+        if not annotation:
+            raise ValueError("图片标注不存在，请重新添加")
+        path = write_temp(img)
+        markup = open_image(store.annotation_path(annotation)).convert("RGBA")
+        if markup.size != (w, h):
+            markup = markup.resize((w, h), Image.Resampling.NEAREST)
+        write_temp(markup)
+        numbered = "\n".join(f"{comment['number']}. {comment['instruction']}" for comment in annotation["comments"])
         prompt = (
-            "Remove only the content inside the transparent mask area and naturally reconstruct that region using its surroundings. "
-            "Do not add new objects, text or borders. Keep every pixel outside the mask unchanged."
+            "Apply the numbered edits to the corresponding marked objects in the first image.\n"
+            "The separate transparent markup layer only indicates locations and numbers; it is not part of the desired output.\n"
+            f"{numbered}\n"
+            "Preserve unrelated objects, composition, colors and text. Remove all circles, numbers and annotation marks from the finished image."
         )
         return [path], prompt, requested_size, "opaque", "png", cleanup
 
@@ -324,15 +361,19 @@ def run_edit(job_id):
     item_ids = db.loads(job["item_ids"], [])
     set_job(job_id, "running")
     cleanup = []
-    persistent_mask = store.masks_dir() / payload["mask_filename"] if payload.get("tool") == "erase" else None
+    persistent_mask = store.masks_dir() / payload["mask_filename"] if payload.get("tool") in ("erase", "region_edit") else None
     succeeded = False
     try:
         source_item = store.get_item(payload["source_item_id"])
         source_asset = store.get_asset(source_item["asset_id"])
-        if source_item["page_id"] != job["page_id"]:
+        if source_item["page_id"] != job["page_id"] or source_item["project_id"] != pid:
             raise OpenAIError("原图与任务页面不一致，请重新选择图片")
+        if payload["tool"] == "markup_edit":
+            annotation = store.get_annotation(payload.get("annotation_id", ""))
+            if not annotation or annotation["project_id"] != pid or annotation["page_id"] != job["page_id"] or annotation["source_item_id"] != source_item["id"]:
+                raise OpenAIError("图片标注与原图或页面不匹配，请重新添加")
         paths, prompt, size, background, fmt, cleanup = build_edit_request(job, source_asset)
-        edit_refs = [] if payload["tool"] == "enhance_model" else payload.get("reference_asset_ids") or []
+        edit_refs = [] if payload["tool"] in ("enhance_model", "markup_edit") else payload.get("reference_asset_ids") or []
         for aid in edit_refs:
             a = store.get_asset(aid)
             if a:
@@ -340,13 +381,24 @@ def run_edit(job_id):
         prompt = prompt_with_reference_notes(prompt, edit_refs, payload.get("reference_notes"))
         client = get_client()
         client.image_model = payload.get("model") or get_default_model()
-        mask_path = cleanup[1] if payload["tool"] == "erase" else None
+        mask_path = cleanup[1] if payload["tool"] in ("erase", "region_edit") else None
+        markup_path = cleanup[1] if payload["tool"] == "markup_edit" else None
+        edit_options = {
+            "background": background, "output_format": fmt, "mask_path": mask_path,
+            "complexity": payload.get("complexity"),
+        }
+        if markup_path:
+            edit_options["markup_path"] = markup_path
         resp = client.edit_images(
-            prompt, paths, size, payload.get("quality") or "auto", 1,
-            background=background, output_format=fmt, mask_path=mask_path,
-            complexity=payload.get("complexity"),
+            prompt, paths, size, payload.get("quality") or "auto", 1, **edit_options,
         )
         data = resp.get("data", [])
+        usage = public_usage(resp.get("usage"))
+        actual_cost = calculate_cost(usage)
+        record_event(
+            pid, page_id=job["page_id"], job_id=job_id, operation=payload["tool"], model=client.image_model,
+            provider_request_id=resp.get("id"), usage=usage,
+        )
         if not data:
             raise OpenAIError("图像接口没有返回结果，请点击重试")
         if payload["tool"] == "remove_bg":
@@ -355,19 +407,34 @@ def run_edit(job_id):
             img = Image.open(io.BytesIO(base64.b64decode(data[0]["b64_json"])))
             img.load()
             b64 = base64.b64encode(to_png_bytes(lift_alpha(img))).decode()
-        elif payload["tool"] == "erase":
+        elif payload["tool"] in ("erase", "region_edit"):
             import io
 
             result = Image.open(io.BytesIO(base64.b64decode(data[0]["b64_json"])))
             result.load()
-            merged = composite_erase_result(result, open_image(cleanup[0]), open_image(cleanup[1]))
+            if payload["tool"] == "region_edit":
+                original = ImageOps.exif_transpose(open_image(store.asset_path(source_asset)))
+                mask = open_image(persistent_mask)
+            else:
+                original = open_image(cleanup[0])
+                mask = open_image(cleanup[1])
+            merged = composite_erase_result(result, original, mask)
             b64 = base64.b64encode(to_png_bytes(merged)).decode()
+        elif payload["tool"] == "markup_edit":
+            import io
+
+            result = Image.open(io.BytesIO(base64.b64decode(data[0]["b64_json"])))
+            result.load()
+            original_size = ImageOps.exif_transpose(open_image(store.asset_path(source_asset))).size
+            if result.size != original_size:
+                result = result.resize(original_size, Image.Resampling.LANCZOS)
+            b64 = base64.b64encode(to_png_bytes(result)).decode()
         else:
             b64 = data[0]["b64_json"]
         params = {
             "tool": payload["tool"],
             "model": client.image_model,
-            "requested_size": payload.get("size") or size,
+            "requested_size": size if payload["tool"] in ("region_edit", "markup_edit") else payload.get("size") or size,
             "requested_quality": payload.get("quality") or "auto",
             "quality": resp.get("quality") or payload.get("quality") or "auto",
             "size": resp.get("size") or size,
@@ -380,9 +447,12 @@ def run_edit(job_id):
             params["complexity"] = payload["complexity"]
         if payload.get("cost_estimate"):
             params["cost_estimate"] = payload["cost_estimate"]
-        usage = public_usage(resp.get("usage"))
         if usage:
             params["usage"] = usage
+        params["actual_cost"] = {**actual_cost, "task_item_count": 1}
+        if payload["tool"] == "markup_edit":
+            params["annotation_id"] = payload["annotation_id"]
+            params["markup_guided"] = True
         asset = save_result_asset(
             pid, b64, "edited", payload.get("instruction") or prompt, params,
             parent_asset_id=source_asset["id"],
@@ -421,7 +491,55 @@ def run_edit(job_id):
             persistent_mask.unlink(missing_ok=True)
 
 
-TOOL_NAMES = {"quick": "快捷编辑", "expand": "扩图", "remove_bg": "去背景", "erase": "智能消除", "enhance_model": "模型高清"}
+def create_markup_edit_job(annotation, image_settings, origin="direct"):
+    from .placement import find_positions
+
+    source_item = store.get_item(annotation["source_item_id"])
+    if not source_item or source_item["project_id"] != annotation["project_id"] or source_item["page_id"] != annotation["page_id"]:
+        raise ValueError("标注原图不存在或页面不匹配")
+    if source_item["status"] != "ready" or not source_item["asset_id"] or source_item["locked"] or source_item["hidden"]:
+        raise ValueError("原图尚未就绪、已锁定或已隐藏")
+    source_asset = store.get_asset(source_item["asset_id"])
+    if not source_asset or source_asset["project_id"] != annotation["project_id"]:
+        raise ValueError("标注原图资产不存在")
+    values = dict(image_settings)
+    model = values.get("model") or get_default_model()
+    if not get_model(model)["supports_markup"]:
+        raise ValueError("GPT Image 2 不支持圈选评论，请改用涂抹选区或切换 GPT Image 2.5／2.6")
+    with Image.open(store.asset_path(source_asset)) as original:
+        original_size = ImageOps.exif_transpose(original).size
+    size = "{}x{}".format(*fit_size(*original_size))
+    settings = normalize_image_settings(model, {**values, "size": size}, operation="markup_edit")
+    w, h = original_size
+    instruction = "\n".join(f"{comment['number']}. {comment['instruction']}" for comment in annotation["comments"])
+    cost_estimate = estimate_image_cost(model, settings["quality"], settings["size"], settings["complexity"], 1, operation="markup_edit")
+    payload = {
+        "tool": "markup_edit", "annotation_id": annotation["id"], "instruction": instruction,
+        "source_item_id": source_item["id"], **settings, "n": 1, "origin": origin,
+        "blur_asset_id": source_item["asset_id"], "reference_asset_ids": [], "reference_notes": {},
+        "cost_estimate": cost_estimate,
+    }
+    x, y = find_positions(store.item_rects(annotation["project_id"], annotation["page_id"]), [(w, h)], near=source_item)[0]
+    item = store.create_item(
+        annotation["project_id"], x, y, w, h, status="generating", name=f"{source_item['name']} · 圈选修改",
+        payload=payload, page_id=annotation["page_id"],
+    )
+    job_id = None
+    try:
+        job_id = create_job(annotation["project_id"], "edit", [item["id"]], payload, page_id=annotation["page_id"])
+        submit_edit(job_id)
+    except Exception:
+        if job_id:
+            db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+        store.delete_item(item["id"])
+        raise
+    return item, job_id
+
+
+TOOL_NAMES = {
+    "quick": "快捷编辑", "expand": "扩图", "remove_bg": "去背景", "erase": "智能消除",
+    "region_edit": "选区修改", "markup_edit": "圈选修改", "enhance_model": "模型高清",
+}
 
 
 def reset_ask_count(pid):

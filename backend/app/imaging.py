@@ -20,7 +20,8 @@ def save_png(img: Image.Image, path: Path):
 
 
 def normalize_for_edit(img: Image.Image) -> tuple[Image.Image, tuple[int, int]]:
-    """上传图改图前调到合规尺寸（16 的倍数、像素预算内）。"""
+    """上传图改图前校正方向并调到合规尺寸（16 的倍数、像素预算内）。"""
+    img = ImageOps.exif_transpose(img)
     target = fit_size(img.width, img.height)
     if target == (img.width, img.height):
         return img, target

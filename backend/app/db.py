@@ -99,6 +99,33 @@ CREATE TABLE IF NOT EXISTS project_references (
     updated_at TEXT NOT NULL,
     UNIQUE(project_id, asset_id)
 );
+CREATE TABLE IF NOT EXISTS image_annotations (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    page_id TEXT NOT NULL,
+    source_item_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    comments TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS usage_events (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    page_id TEXT,
+    job_id TEXT,
+    message_id TEXT,
+    provider TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    model TEXT,
+    provider_request_id TEXT,
+    status TEXT NOT NULL,
+    usage TEXT,
+    cost_usd TEXT,
+    credits TEXT,
+    cost_status TEXT NOT NULL,
+    pricing_version TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_items_project ON items(project_id);
 CREATE INDEX IF NOT EXISTS idx_messages_project ON messages(project_id, seq);
 CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id);
@@ -203,6 +230,8 @@ def init_db():
         backup_database(conn, "v03")
     elif version < 5:
         backup_database(conn, "v04")
+    elif version < 6:
+        backup_database(conn, "v05")
     conn.executescript(SCHEMA)
     for table, column, declaration in (
         ("projects", "active_page_id", "TEXT"),
@@ -223,6 +252,10 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_items_page_order ON items(page_id, z, created_at, id);
         CREATE INDEX IF NOT EXISTS idx_jobs_project_page_status ON jobs(project_id, page_id, status);
         CREATE INDEX IF NOT EXISTS idx_references_project_created ON project_references(project_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_annotations_project_item ON image_annotations(project_id, source_item_id);
+        CREATE INDEX IF NOT EXISTS idx_usage_project_created ON usage_events(project_id, created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_job ON usage_events(job_id) WHERE job_id IS NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_provider_request ON usage_events(provider, operation, provider_request_id) WHERE provider_request_id IS NOT NULL;
     """)
     project_ids = [r["id"] for r in conn.execute("SELECT id FROM projects").fetchall()]
     from .image_models import default_image_settings
@@ -236,7 +269,7 @@ def init_db():
                     "UPDATE projects SET image_settings=? WHERE id=?",
                     (dumps(default_image_settings()), project_id),
                 )
-    conn.execute("PRAGMA user_version=5")
+    conn.execute("PRAGMA user_version=6")
     conn.commit()
 
 

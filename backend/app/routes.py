@@ -11,7 +11,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 from flask import Blueprint, Response, current_app, jsonify, request, send_file
-from PIL import Image
+from PIL import Image, ImageOps
 
 from . import agent, db, store
 from .canvas_order import reorder_ids
@@ -29,9 +29,10 @@ from .image_models import (
     validate_size,
 )
 from .image_pricing import estimate_image_cost
-from .jobs import create_job, submit_edit, submit_generate
+from .jobs import create_job, create_markup_edit_job, submit_edit, submit_generate
 from .placement import find_positions
 from .sizes import fit_size
+from .usage import usage_summary
 
 api = Blueprint("api", __name__)
 
@@ -139,6 +140,21 @@ def image_cost_estimate():
     except ValueError as exc:
         return err(str(exc))
     return jsonify(result)
+
+
+@api.get("/usage/summary")
+def global_usage_summary():
+    project_id = request.args.get("project_id")
+    if project_id and not store.get_project(project_id):
+        return err("项目不存在", 404)
+    return jsonify(usage_summary(project_id or None))
+
+
+@api.get("/projects/<pid>/usage")
+def project_usage(pid):
+    if not store.get_project(pid):
+        return err("项目不存在", 404)
+    return jsonify(usage_summary(pid))
 
 
 def _request_image_settings(pid, values, operation="generate", default_quality=None):
@@ -305,6 +321,7 @@ def _save_asset(pid, data: bytes, display_name="上传图片", source="uploaded"
     try:
         img = Image.open(io.BytesIO(data))
         img.load()
+        img = ImageOps.exif_transpose(img)
     except Exception:
         raise ValueError("无法识别这张图片，请换一张")
     aid = db.new_id()
@@ -383,14 +400,14 @@ def upload(pid):
     if not files:
         return err("没有收到文件")
     items = []
-    for f in files[:10]:
+    for index, f in enumerate(files[:10]):
         try:
             item = _save_upload(pid, page["id"], f.read(), (f.filename or "上传图片")[:32])
             items.append(store.item_to_dict(item))
         except ValueError as exc:
-            return err(str(exc))
+            return jsonify({"error": str(exc), "items": items, "failed_index": index}), 400
         except OSError:
-            return err("图片保存失败，请检查磁盘空间", 500)
+            return jsonify({"error": "图片保存失败，请检查磁盘空间", "items": items, "failed_index": index}), 500
     return jsonify({"items": items}), 201
 
 
@@ -1046,10 +1063,10 @@ def retry_item(iid):
     new_job_id = db.new_id()
     old_mask = None
     new_mask = None
-    if payload.get("tool") == "erase":
+    if payload.get("tool") in ("erase", "region_edit"):
         old_mask = store.masks_dir() / payload.get("mask_filename", "")
         if not old_mask.is_file():
-            return err("消除蒙版不可用，请重新涂抹后再试", 409)
+            return err("涂抹蒙版不可用，请重新涂抹后再试", 409)
         new_mask = store.masks_dir() / f"{new_job_id}.png"
         try:
             shutil.copyfile(old_mask, new_mask)
@@ -1131,31 +1148,37 @@ def edit_item(iid):
     return jsonify({"job_id": job_id, "item_id": item["id"]}), 202
 
 
-@api.post("/items/<iid>/erase")
-def erase_item(iid):
+def _masked_edit(iid, tool):
     src = store.get_item(iid)
     if not src or not src["asset_id"] or src["status"] != "ready":
         return err("元素不存在或尚未就绪", 404)
     if src["locked"]:
         return err("图片已锁定，请先解锁", 400)
+    if tool == "region_edit" and src["hidden"]:
+        return err("隐藏图片不能标定修改，请先显示", 400)
     source_asset = store.get_asset(src["asset_id"])
     if not source_asset or source_asset["project_id"] != src["project_id"]:
         return err("图片资产不存在", 404)
+    instruction = (request.form.get("instruction") or "").strip()
+    if tool == "region_edit" and (not instruction or len(instruction) > 2000):
+        return err("修改说明不能为空，且不能超过 2000 字")
     try:
-        size = "{}x{}".format(*fit_size(source_asset["width"], source_asset["height"]))
+        with Image.open(store.asset_path(source_asset)) as original:
+            original_size = ImageOps.exif_transpose(original).size
+        size = "{}x{}".format(*fit_size(*original_size))
         settings = _request_image_settings(
             src["project_id"], {
                 "model": request.form.get("model") or None,
                 "quality": request.form.get("quality", "low"),
                 "complexity": request.form.get("complexity") or None,
-                "size": request.form.get("size") or size,
-            }, operation="erase",
+                "size": (request.form.get("size") or size) if tool == "erase" else size,
+            }, operation=tool,
         )
     except ValueError as exc:
         return err(str(exc))
     upload = request.files.get("mask")
     if not upload:
-        return err("请上传消除蒙版")
+        return err("请上传涂抹蒙版")
     limit = current_app.config["MAX_MASK_BYTES"]
     data = upload.stream.read(limit + 1)
     if len(data) > limit:
@@ -1168,29 +1191,33 @@ def erase_item(iid):
         mask = mask.convert("RGBA")
     except Exception:
         return err("蒙版不是有效的 PNG 图片")
-    if mask.size != (source_asset["width"], source_asset["height"]):
+    expected_mask_size = original_size if tool == "region_edit" else (source_asset["width"], source_asset["height"])
+    if mask.size != expected_mask_size:
         return err("蒙版尺寸必须与原图一致")
     if mask.getchannel("A").getextrema()[0] != 0:
-        return err("请先涂抹要消除的区域")
+        return err("请先涂抹要修改的区域")
 
     job_id = db.new_id()
     mask_path = store.masks_dir() / f"{job_id}.png"
     item = None
     try:
         save_png(mask, mask_path)
-        w, h = placeholder_dimensions(settings["size"])
+        w, h = original_size if tool == "region_edit" else placeholder_dimensions(settings["size"])
         x, y = find_positions(store.item_rects(src["project_id"], src["page_id"]), [(w, h)], near=src)[0]
         cost_estimate = estimate_image_cost(
             settings["model"], settings["quality"], settings["size"], settings["complexity"], 1,
-            operation="erase",
+            operation=tool,
         )
         payload = {
-            "tool": "erase", "source_item_id": iid, **settings, "n": 1,
+            "tool": tool, "source_item_id": iid, **settings, "n": 1,
             "mask_filename": mask_path.name, "origin": "direct", "blur_asset_id": src["asset_id"],
             "reference_asset_ids": [], "reference_notes": {}, "cost_estimate": cost_estimate,
         }
+        if tool == "region_edit":
+            payload["instruction"] = instruction
+        label = "智能消除" if tool == "erase" else "选区修改"
         item = store.create_item(
-            src["project_id"], x, y, w, h, status="generating", name=f"{src['name']} · 智能消除",
+            src["project_id"], x, y, w, h, status="generating", name=f"{src['name']} · {label}",
             payload=payload, page_id=src["page_id"],
         )
         create_job(src["project_id"], "edit", [item["id"]], payload, page_id=src["page_id"], job_id=job_id)
@@ -1202,6 +1229,133 @@ def erase_item(iid):
             store.delete_item(item["id"])
         raise
     return jsonify({"job_id": job_id, "item_id": item["id"]}), 202
+
+
+@api.post("/items/<iid>/erase")
+def erase_item(iid):
+    return _masked_edit(iid, "erase")
+
+
+@api.post("/items/<iid>/region-edit")
+def region_edit_item(iid):
+    return _masked_edit(iid, "region_edit")
+
+
+def _annotation_comments(value):
+    try:
+        comments = json.loads(value or "")
+    except (TypeError, ValueError):
+        raise ValueError("标注说明格式无效")
+    if not isinstance(comments, list) or not 1 <= len(comments) <= 20:
+        raise ValueError("请添加 1 到 20 条编号说明")
+    normalized = []
+    total = 0
+    for index, comment in enumerate(comments, 1):
+        if not isinstance(comment, dict) or type(comment.get("number")) is not int or comment["number"] != index:
+            raise ValueError("标注编号必须从 1 开始连续排列")
+        instruction = comment.get("instruction")
+        if not isinstance(instruction, str) or not instruction.strip():
+            raise ValueError("每个编号都必须填写修改说明")
+        instruction = instruction.strip()
+        total += len(instruction)
+        if len(instruction) > 1000 or total > 4000:
+            raise ValueError("标注说明总长度不能超过 4000 字")
+        normalized.append({"number": index, "instruction": instruction})
+    return normalized
+
+
+def _save_annotation(pid, source_item_id=None):
+    source = store.get_item(source_item_id or request.form.get("source_item_id", ""))
+    if not source or source["project_id"] != pid or not source["asset_id"] or source["status"] != "ready":
+        raise ValueError("标注原图不存在或尚未就绪")
+    if source["locked"] or source["hidden"]:
+        raise ValueError("原图已锁定或隐藏，无法添加标注")
+    asset = store.get_asset(source["asset_id"])
+    if not asset or asset["project_id"] != pid:
+        raise ValueError("标注原图资产不存在")
+    comments = _annotation_comments(request.form.get("comments"))
+    upload = request.files.get("markup")
+    if not upload:
+        raise ValueError("请上传透明标注层")
+    limit = current_app.config["MAX_MARKUP_BYTES"]
+    data = upload.stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("标注层太大，不能超过 50MB")
+    try:
+        markup = Image.open(io.BytesIO(data))
+        if markup.format != "PNG" or markup.mode != "RGBA":
+            raise ValueError("标注层必须是 RGBA PNG")
+        markup.load()
+    except Exception as exc:
+        raise ValueError("标注层不是有效的 RGBA PNG") from exc
+    if markup.width * markup.height > 16_777_216:
+        raise ValueError("标注层不能超过 16,777,216 像素")
+    with Image.open(store.asset_path(asset)) as original:
+        original_size = ImageOps.exif_transpose(original).size
+    if markup.size != original_size:
+        raise ValueError("标注层尺寸必须与方向校正后的原图一致")
+    alpha_min, alpha_max = markup.getchannel("A").getextrema()
+    if alpha_min != 0 or alpha_max == 0:
+        raise ValueError("标注层必须包含透明背景和可见标注")
+    annotation_id = db.new_id()
+    filename = f"{annotation_id}.png"
+    path = store.annotations_dir() / pid / filename
+    try:
+        save_png(markup, path)
+        annotation = store.create_annotation(pid, source["page_id"], source["id"], filename, comments, annotation_id)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return annotation
+
+
+@api.post("/projects/<pid>/annotations")
+def create_annotation(pid):
+    if not store.get_project(pid):
+        return err("项目不存在", 404)
+    try:
+        annotation = _save_annotation(pid)
+    except ValueError as exc:
+        return err(str(exc))
+    except OSError:
+        return err("标注保存失败，请检查磁盘空间", 500)
+    return jsonify({"annotation": store.annotation_to_dict(annotation)}), 201
+
+
+@api.post("/items/<iid>/markup-edit")
+def markup_edit_item(iid):
+    source = store.get_item(iid)
+    if not source or source["status"] != "ready" or not source["asset_id"]:
+        return err("元素不存在或尚未就绪", 404)
+    if source["locked"] or source["hidden"]:
+        return err("图片已锁定或隐藏，请先解锁或显示", 400)
+    asset = store.get_asset(source["asset_id"])
+    if not asset or asset["project_id"] != source["project_id"]:
+        return err("图片资产不存在", 404)
+    try:
+        with Image.open(store.asset_path(asset)) as original:
+            original_size = ImageOps.exif_transpose(original).size
+        size = "{}x{}".format(*fit_size(*original_size))
+        settings = _request_image_settings(source["project_id"], {
+            "model": request.form.get("model") or None,
+            "quality": request.form.get("quality", "low"),
+            "complexity": request.form.get("complexity") or None,
+            "size": size,
+        }, operation="markup_edit", default_quality="low")
+        if not get_model(settings["model"])["supports_markup"]:
+            raise ValueError("GPT Image 2 不支持圈选评论，请改用涂抹选区或切换 GPT Image 2.5／2.6")
+        annotation = _save_annotation(source["project_id"], iid)
+    except ValueError as exc:
+        return err(str(exc))
+    try:
+        item, job_id = create_markup_edit_job(annotation, settings)
+    except ValueError as exc:
+        store.delete_annotation(annotation["id"])
+        return err(str(exc))
+    except Exception:
+        store.delete_annotation(annotation["id"])
+        raise
+    return jsonify({"job_id": job_id, "item_id": item["id"], "annotation_id": annotation["id"]}), 202
 
 
 @api.post("/items/<iid>/transform")
@@ -1275,13 +1429,17 @@ def send_message(pid):
         return err("页面不存在", 404)
     text = (b.get("text") or "").strip()
     refs = _valid_refs(pid, b.get("ref_asset_ids", []))
-    if not text and not refs:
+    annotation_id = b.get("annotation_id")
+    annotation = store.get_annotation(annotation_id) if annotation_id else None
+    if annotation_id and (not annotation or annotation["project_id"] != pid or annotation["page_id"] != page["id"]):
+        return err("图片标注不存在或不属于当前页面", 404)
+    if not text and not refs and not annotation:
         return err("消息不能为空")
     try:
         settings = _request_image_settings(pid, b.get("image_settings") or b, operation="agent_generate")
+        message = agent.record_user_message(pid, text, refs, image_settings=settings, annotation_id=annotation_id, page_id=page["id"])
     except ValueError as exc:
         return err(str(exc))
-    agent.record_user_message(pid, text, refs, image_settings=settings)
     agent.start_agent(pid, page["id"], image_settings=settings)
     return jsonify({"ok": True}), 202
 

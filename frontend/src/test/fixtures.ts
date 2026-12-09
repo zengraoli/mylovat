@@ -16,6 +16,7 @@ function model(label: string, generation: '2.6' | '2.5' | '2'): ImageModel {
     supports_generate: true,
     supports_edit: true,
     supports_transparent: true,
+    supports_markup: generation !== '2',
   }
 }
 

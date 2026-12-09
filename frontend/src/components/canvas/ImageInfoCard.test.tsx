@@ -41,3 +41,18 @@ describe('图片信息卡', () => {
     expect(screen.getAllByText('未记录').length).toBeGreaterThanOrEqual(5)
   })
 })
+
+
+describe('实际费用与积分', () => {
+  it('多图任务明确显示合计且 partial 不伪装精确总价', () => {
+    render(<ImageInfoCard item={imageItem({
+      model: 'gpt-image-2.6-flare', n: 2,
+      usage: { input_tokens: 10, output_tokens: 40 },
+      actual_cost: { cost_usd: '0.001200000000', credits: '1.200000000', cost_status: 'partial', pricing_version: 'test', task_item_count: 2 },
+    })} onClose={vi.fn()} />)
+    fireEvent.click(screen.getByText('详细参数与用量'))
+    expect(screen.getByText('本任务 2 张合计')).toBeTruthy()
+    expect(screen.getByText('$0.001200 · 1.20 积分')).toBeTruthy()
+    expect(screen.getByText(/完整 usage 缺失/)).toBeTruthy()
+  })
+})
